@@ -196,6 +196,7 @@ export class NotationAuthStack extends Stack {
     });
     // Feature is default-off in Lambda; no scopes, secrets or IAM grants are
     // changed here. Preview environments must opt in explicitly.
+    api.addRoutes({ path: "/editing-diagnostics", methods: [HttpMethod.GET, HttpMethod.POST], integration });
     api.addRoutes({ path: "/invitations", methods: [HttpMethod.POST], integration });
     api.addRoutes({ path: "/invitations/capabilities", methods: [HttpMethod.GET], integration });
     api.addRoutes({ path: "/invitations/{token}", methods: [HttpMethod.GET], integration });

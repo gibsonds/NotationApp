@@ -19,7 +19,8 @@ BUCKET = 'notationauth-sitebucket397a1860-m0gyarsr1okt'
 DISTRIBUTION = 'E1OQKQ4KGT4DXV'
 ORIGIN = 'https://charts.collisionstorm.com'
 ROUTES = ['POST /invitations', 'GET /invitations/capabilities',
-          'GET /invitations/{token}', 'POST /invitations/{token}/accept']
+          'GET /invitations/{token}', 'POST /invitations/{token}/accept',
+          'GET /editing-diagnostics', 'POST /editing-diagnostics']
 REQUIRED_CHECKS = {'test', 'dependency-audit', 'security-tests', 'analyze'}
 CODEQL_CATEGORY = '.github/workflows/codeql.yml:analyze'
 MAIN_REF = 'refs/heads/main'
@@ -226,7 +227,7 @@ def route_plan(routes):
         else:
             require(by_key[key].get('Target') == 'integrations/' + INTEGRATION and
                     by_key[key].get('AuthorizationType', 'NONE') == 'NONE',
-                    'Existing invitation route differs; no existing route is updated')
+                    'Existing Charts route differs; no existing route is updated')
     return missing
 
 
@@ -363,7 +364,7 @@ def deploy(bundle, state, sha):
     for route in missing:
         aws('apigatewayv2', 'create-route', '--api-id', API, '--route-key', route, '--target', 'integrations/' + INTEGRATION, '--authorization-type', 'NONE')
     new_routes = aws('apigatewayv2', 'get-routes', '--api-id', API)['Items']
-    require(not route_plan(new_routes), 'Invitation routes are incomplete')
+    require(not route_plan(new_routes), 'Required Charts routes are incomplete')
     new_by_key = {r['RouteKey']: r for r in new_routes}
     require(all(new_by_key.get(r['RouteKey']) == r for r in routes), 'An existing route changed concurrently; stop')
     # Bounded single PutObject uploads need no multipart/cleanup or delete rights.

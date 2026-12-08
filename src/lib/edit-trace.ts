@@ -1,15 +1,7 @@
 // Explicit, tab-local diagnostics. Only fixed enums cross this boundary.
-const EVENTS = [
-  "mouse-chart", "mouse-control", "mouse-editor", "touch-chart", "touch-control", "touch-editor",
-  "pen-chart", "pen-control", "pen-editor",
-  "arrow-left", "arrow-right", "arrow-up", "arrow-down",
-  "modified-left", "modified-right", "modified-up", "modified-down",
-  "enter", "modified-enter", "escape", "tab",
-  "open-chord", "open-chord-row", "open-lyrics", "preview", "commit", "cancel", "no-change",
-  "local-write", "local-write-failed", "songbook-write", "songbook-write-failed", "sync-start", "sync-ack", "sync-queued", "sync-conflict", "sync-failed",
-] as const;
-export type EditTraceEvent = typeof EVENTS[number];
-const known = new Set<string>(EVENTS);
+import { DIAGNOSTIC_EVENTS, type DiagnosticBatch, type DiagnosticEvent } from "../../infra/lambda/edit-diagnostics-schema";
+export type EditTraceEvent = DiagnosticEvent;
+const known = new Set<string>(DIAGNOSTIC_EVENTS);
 const MAX = 600;
 type Entry = { ms: number; event: EditTraceEvent; attempt?: number; revision?: number };
 let revisions = new WeakMap<object, number>();
@@ -20,6 +12,8 @@ let dropped = 0;
 let sequence = 0;
 let epoch = 0;
 let events: Entry[] = [];
+let unsent: EditTraceEvent[] = [];
+let firstUnsentAt = 0;
 let persisted = new WeakSet<object>();
 const listeners = new Set<() => void>();
 const announce = () => { for (const listener of listeners) listener(); };
@@ -40,16 +34,20 @@ export function startEditTrace() {
   revisionSequence = 0;
   epoch += 1;
   events = [];
+  unsent = [];
+  firstUnsentAt = 0;
   announce();
 }
 export function stopEditTrace() { recording = false; announce(); }
-export function clearEditTrace() { stopEditTrace(); epoch += 1; dropped = 0; events = []; }
+export function clearEditTrace() { stopEditTrace(); epoch += 1; dropped = 0; events = []; unsent = []; }
 export function getEditTraceStatus() { return { recording, count: events.length, dropped }; }
 
 export function recordEditTrace(event: EditTraceEvent, attempt?: number, score?: object) {
   if (!recording || !known.has(event)) return;
   const ms = Math.round((performance.now() - start) / 50) * 50;
   if (events.length === MAX) { events.shift(); dropped += 1; }
+  if (!unsent.length) firstUnsentAt = performance.now();
+  if (unsent.length < MAX) unsent.push(event);
   const revision = score ? revisions.get(score) : undefined;
   events.push({ ms, event,
     ...(typeof attempt === "number" && Number.isSafeInteger(attempt) && attempt > 0 ? { attempt } : {}),
@@ -93,4 +91,14 @@ export function traceEditingKey(key: string, modified: boolean): EditTraceEvent 
     case "Escape": return "escape";
     case "Tab": return "tab";
   }
+}
+
+/** Seal a fresh aggregate for upload. The raw event sequence never leaves the tab. */
+export function takeEditTraceBatch(): DiagnosticBatch | null {
+  if (!recording || !unsent.length || typeof crypto.randomUUID !== "function") return null;
+  const counts: DiagnosticBatch["counts"] = {};
+  for (const event of unsent) counts[event] = (counts[event] ?? 0) + 1;
+  const elapsedSeconds = Math.min(3600, Math.round((performance.now() - firstUnsentAt) / 5000) * 5);
+  unsent = [];
+  return { version: 1, id: crypto.randomUUID(), counts, elapsedSeconds };
 }
