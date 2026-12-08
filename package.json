@@ -49,7 +49,16 @@
   },
   "overrides": {
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "11.0.4"
+      "minimatch": "11.0.10"
+    },
+    "eslint": {
+      "cross-spawn": "7.1.2"
+    },
+    "happy-dom": {
+      "ws": "8.23.1"
+    },
+    "node-gyp": {
+      "tar": "8.0.2"
     }
   }
 }

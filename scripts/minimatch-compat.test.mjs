@@ -22,7 +22,7 @@ test('TypeScript project-service default-project globs work with patched minimat
     }), /not found|allowDefaultProject/);
     const require = createRequire(import.meta.url);
     const consumer = createRequire(require.resolve('@typescript-eslint/typescript-estree'));
-    assert.equal(consumer('minimatch/package.json').version, '11.0.4');
+    assert.equal(consumer('minimatch/package.json').version, '11.0.10');
   } finally {
     parser.clearCaches();
     await rm(root, { recursive: true, force: true });
