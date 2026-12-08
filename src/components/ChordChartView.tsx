@@ -269,8 +269,8 @@ function SectionBlock({
               // (e.g. lyrics-line-aware features) reuse the addressing.
               data-bar-line={`${section.id}-${i}`}
             >
-              <div className="min-w-0 flex-1 overflow-x-auto print:overflow-visible">
               <PrintChordLine chords={line.chords} lyrics={line.lyrics} highlightRanges={line.highlightRanges} underlineRanges={line.underlineRanges} />
+              <div className="min-w-0 flex-1 overflow-x-auto">
               {/* Auto-scroll playhead: lights the bar-line `|` character
                   itself (1ch wide at startCol) when this bar is active.
                   Narrow target — no whole-bar tint, no animated slide
@@ -1149,7 +1149,7 @@ export default function ChordChartView({ score, performMode = false, performColu
   // Print density toggles. Each adds a CSS class that's only consulted by
   // @media print rules — no on-screen effect. Persisted in component state
   // (not the score) so toggling them doesn't show as a revision.
-  const [printNoMeta, setPrintNoMeta] = useState(false);
+  const [printIncludeTiming, setPrintIncludeTiming] = useState(false);
   const [printNoTitle, setPrintNoTitle] = useState(false);
   const [printColumns, setPrintColumns] = useState<1 | 2>(2);
   const [printFontSize, setPrintFontSize] = useState(10);   // pt
@@ -1845,7 +1845,7 @@ export default function ChordChartView({ score, performMode = false, performColu
 
   const printClass = [
     "chord-chart",
-    printNoMeta ? "chord-chart-print-no-meta" : "",
+    !printIncludeTiming ? "chord-chart-print-no-timing" : "",
     printNoTitle ? "chord-chart-print-no-title" : "",
   ].filter(Boolean).join(" ");
 
@@ -2044,8 +2044,8 @@ export default function ChordChartView({ score, performMode = false, performColu
           <span className="text-gray-600">pt</span>
         </label>
         <label className="inline-flex items-center gap-1 cursor-pointer hover:text-gray-200">
-          <input type="checkbox" checked={printNoMeta} onChange={(e) => setPrintNoMeta(e.target.checked)} className="accent-pink-400" />
-          <span>Hide meta</span>
+          <input type="checkbox" checked={printIncludeTiming} onChange={(e) => setPrintIncludeTiming(e.target.checked)} className="accent-pink-400" />
+          <span>Include key, tempo &amp; time</span>
         </label>
         <label className="inline-flex items-center gap-1 cursor-pointer hover:text-gray-200">
           <input type="checkbox" checked={printNoTitle} onChange={(e) => setPrintNoTitle(e.target.checked)} className="accent-pink-400" />
@@ -2058,9 +2058,9 @@ export default function ChordChartView({ score, performMode = false, performColu
         <h1 className="text-3xl font-bold text-white">{score.title || "Untitled"}</h1>
         {score.composer && <p className="text-gray-400 mt-1">{score.composer}</p>}
         <div className="text-sm text-gray-500 mt-2 flex gap-4 flex-wrap">
-          <span>{score.timeSignature}</span>
-          <span>{score.tempo} bpm</span>
-          <span className="inline-flex items-center gap-1.5">
+          <span className="chart-timing-meta">{score.timeSignature}</span>
+          <span className="chart-timing-meta">{score.tempo} bpm</span>
+          <span className="chart-timing-meta inline-flex items-center gap-1.5">
             Key of {score.keySignature}
             {(() => {
               const guess = inferKey(score);

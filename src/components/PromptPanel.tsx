@@ -15,6 +15,7 @@ import {
 import { v4 as uuidv4 } from "uuid";
 import { logEvent, scoreTypeOf } from "@/lib/analytics";
 import { revisionConversation } from "@/lib/ai-conversation";
+import { copySectionChordsCommand } from "@/lib/chart-assistant-commands";
 
 interface PromptPanelProps {
   /** Opens the API Keys (BYOK) modal — supplied by the page so the
@@ -105,6 +106,16 @@ export default function PromptPanel({ onOpenApiKeys }: PromptPanelProps = {}) {
     if (score && lastOperation && isReplayCommand(prompt)) {
       await replayLastOperation();
       return;
+    }
+
+    // Match explicit chart edits before requiring a model connection.
+    if (score?.sections.length) {
+      const result = copySectionChordsCommand(prompt, score.sections);
+      if (result) {
+        if (result.patches.length) applyPatches(result.patches);
+        addMessage({ id: uuidv4(), role: "assistant", content: result.message, timestamp: Date.now() });
+        return;
+      }
     }
 
     // Check for built-in commands (deterministic, no AI needed)

@@ -106,8 +106,12 @@ test("print wraps long lyric/chord pairs inside their own column", async ({ page
   await page.reload();
   await expect(page.locator('[data-bar-line="chorus-1"]')).toContainText(lyrics);
   await page.setViewportSize({ width: 816, height: 1056 });
+  const printLine = page.locator('[data-bar-line="chorus-1"] .print-chord-line');
+  await expect(printLine).toBeHidden();
   await page.emulateMedia({ media: "print" });
-  const layout = await page.locator('[data-bar-line="chorus-1"] .print-chord-line').evaluate(el => {
+  await expect(printLine).toBeVisible();
+  await expect(page.locator('[data-bar-line="verse-0"] .print-pair-chord').filter({ hasText: "D" })).toBeVisible();
+  const layout = await printLine.evaluate(el => {
     const bounds = el.getBoundingClientRect();
     const chars = Array.from(el.querySelectorAll(".print-pair-char"));
     return {
@@ -122,4 +126,17 @@ test("print wraps long lyric/chord pairs inside their own column", async ({ page
   expect(layout.lyrics).toBe(lyrics);
   expect(layout.aligned).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("print-columns.png"), fullPage: true });
+});
+
+test("print omits key, tempo and time by default and can include them", async ({ page }) => {
+  const signatures = page.locator(".chord-chart header .chart-timing-meta");
+  const include = page.getByRole("checkbox", { name: "Include key, tempo & time" });
+  await expect(include).not.toBeChecked();
+  await expect(signatures.first()).toBeVisible();
+  await page.emulateMedia({ media: "print" });
+  for (const field of await signatures.all()) await expect(field).toBeHidden();
+  await page.emulateMedia({ media: "screen" });
+  await include.check();
+  await page.emulateMedia({ media: "print" });
+  for (const field of await signatures.all()) await expect(field).toBeVisible();
 });

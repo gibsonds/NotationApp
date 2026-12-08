@@ -316,8 +316,13 @@ body {
     white-space: normal !important;
     min-width: 0;
   }
+  /* PrintChordLine is the direct print-only child of each interactive row. */
   .chord-chart [data-bar-line] > :not(.print-chord-line) { display: none !important; }
-  .chord-chart [data-bar-line] { outline: none !important; box-shadow: none !important; }
+  .chord-chart [data-bar-line] {
+    display: block !important;
+    outline: none !important;
+    box-shadow: none !important;
+  }
   .chord-chart .print-chord-line { display: block; white-space: normal; }
   .print-pair-word {
     display: inline-block;
@@ -342,9 +347,11 @@ body {
   /* Hide the on-screen options toolbar (already .print-hide but be defensive). */
   .chord-chart .print-hide { display: none !important; }
 
-  /* No-meta mode: hide composer/tempo/key/form line entirely. */
-  .chord-chart-print-no-meta header > div,
-  .chord-chart-print-no-meta header > p:first-of-type { display: none !important; }
+  /* Timing and key are opt-in for print; composer and form remain visible. */
+  .chord-chart-print-no-timing header .chart-timing-meta,
+  .chord-chart-print-no-timing header > div:not(:has(> :not(.chart-timing-meta))) {
+    display: none !important;
+  }
 
   /* No-title mode: drop the entire header. */
   .chord-chart-print-no-title header { display: none !important; }
