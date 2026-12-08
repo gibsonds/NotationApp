@@ -46,6 +46,8 @@ import AnnotationFilterBar from "@/components/AnnotationFilterBar";
 import { cleanScoreOverflow } from "@/lib/score-cleanup";
 import { installChartPrintTitle } from "@/lib/chart-print-title";
 import DebugOverlay from "@/components/DebugOverlay";
+import EditTraceDialog from "@/components/EditTraceDialog";
+import { editTraceServerSnapshot, isEditTraceRecording, subscribeEditTrace } from "@/lib/edit-trace";
 import { logEvent, scoreTypeOf, type ScoreType } from "@/lib/analytics";
 
 // Dynamic import to prevent SSR for OSMD (uses browser APIs)
@@ -122,6 +124,8 @@ export default function Home() {
   const [inviteError, setInviteError] = useState("");
   const inviteAuth = useSyncExternalStore(subscribeAuth, getAuthSnapshot, getAuthSnapshot);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [editTraceOpen, setEditTraceOpen] = useState(false);
+  const editTraceRecording = useSyncExternalStore(subscribeEditTrace, isEditTraceRecording, editTraceServerSnapshot);
   const [apiKeysOpen, setApiKeysOpen] = useState(false);
   const [joinCode, setJoinCode] = useState<string | null>(null);
   // Conflict-resolution state (#87). Populated when cloudAutosave fires the
@@ -1136,6 +1140,7 @@ export default function Home() {
           onImportSongbook={handleImportSongbookClick}
           onPasteLyrics={() => setPasteLyricsOpen(true)}
           onMySongs={() => setMySongsOpen(true)}
+          onEditTrace={() => setEditTraceOpen(true)}
           onSendFeedback={() => setFeedbackOpen(true)}
           onApiKeys={() => setApiKeysOpen(true)}
         />
@@ -1826,6 +1831,11 @@ export default function Home() {
       )}
 
       {/* Analytics debug overlay (?debug=1 / Ctrl+Shift+D) */}
+      {editTraceRecording && (
+        <button type="button" className="print-hide fixed bottom-3 left-3 z-50 min-h-11 rounded-lg bg-[#1a1a2e] px-3 text-xs font-medium text-white shadow focus-visible:ring-2 focus-visible:ring-blue-500"
+          onClick={() => setEditTraceOpen(true)}>Recording edit trace</button>
+      )}
+      {editTraceOpen && <EditTraceDialog onClose={() => setEditTraceOpen(false)} />}
       <DebugOverlay />
     </div>
   );
