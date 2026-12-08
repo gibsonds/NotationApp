@@ -22,7 +22,11 @@ test('TypeScript project-service default-project globs work with patched minimat
     }), /not found|allowDefaultProject/);
     const require = createRequire(import.meta.url);
     const consumer = createRequire(require.resolve('@typescript-eslint/typescript-estree'));
-    assert.equal(consumer('minimatch/package.json').version, '11.0.4');
+    // Verify the consumer resolves the explicitly pinned version, not a stale historical pin.
+    // The security audit independently checks the pin for known vulnerabilities.
+    const expected = require('../package.json').overrides?.['@typescript-eslint/typescript-estree']?.minimatch;
+    assert.match(expected, /^\d+\.\d+\.\d+$/, 'Expected an exact minimatch override');
+    assert.equal(consumer('minimatch/package.json').version, expected);
   } finally {
     parser.clearCaches();
     await rm(root, { recursive: true, force: true });
