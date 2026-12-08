@@ -1,8 +1,10 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { getAnnotationLabels, saveAnnotationLabel } from "@/lib/annotation-labels";
 import type { Annotation } from "@/lib/schema";
+import { ANNOTATION_FORMATS, parseAnnotationContent, type AnnotationDraft, type AnnotationKind } from "@/lib/annotation-content";
+import AnnotationContent from "./AnnotationContent";
 
 type Color = Annotation["color"];
 type Visibility = Annotation["visibility"];
@@ -11,7 +13,8 @@ interface AnnotationPopoverProps {
   anchorX: number;
   anchorY: number;
   initial?: Annotation;
-  onSave: (data: { text: string; color: Color; visibility: Visibility; label: string }) => void;
+  timeSignature?: string;
+  onSave: (data: AnnotationDraft) => void;
   onDelete?: () => void;
   onClose: () => void;
 }
@@ -27,22 +30,25 @@ export default function AnnotationPopover({
   anchorX,
   anchorY,
   initial,
+  timeSignature,
   onSave,
   onDelete,
   onClose,
 }: AnnotationPopoverProps) {
-  const [text, setText] = useState(initial?.text ?? "");
+  const [kind, setKind] = useState<AnnotationKind>(initial?.kind ?? "text");
+  const [drafts, setDrafts] = useState<Partial<Record<AnnotationKind, string>>>(
+    () => ({ [initial?.kind ?? "text"]: initial?.text ?? "" }),
+  );
+  const text = drafts[kind] ?? "";
+  const format = ANNOTATION_FORMATS[kind];
+  const parsed = useMemo(() => parseAnnotationContent(kind, text, timeSignature), [kind, text, timeSignature]);
   const [color, setColor] = useState<Color>(initial?.color ?? "yellow");
   const [visibility, setVisibility] = useState<Visibility>(initial?.visibility ?? "shared");
   const [label, setLabel] = useState(initial?.label ?? "");
-  const [labels, setLabels] = useState<string[]>([]);
+  const [labels, setLabels] = useState(getAnnotationLabels);
   const [newLabelMode, setNewLabelMode] = useState(false);
   const [newLabelText, setNewLabelText] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-
-  useEffect(() => {
-    setLabels(getAnnotationLabels());
-  }, []);
 
   useEffect(() => {
     textareaRef.current?.focus();
@@ -57,8 +63,8 @@ export default function AnnotationPopover({
   }, [onClose]);
 
   const handleSave = () => {
-    if (!text.trim()) return;
-    onSave({ text: text.trim(), color, visibility, label });
+    if (!parsed.content) return;
+    onSave({ kind, text: text.trim(), color, visibility, label });
   };
 
   const handleNewLabel = () => {
@@ -98,10 +104,12 @@ export default function AnnotationPopover({
 
       {/* Popover */}
       <div
-        className="absolute z-50 bg-white rounded-xl shadow-2xl border border-gray-200 w-72"
+        className="absolute z-50 bg-white text-gray-900 rounded-xl shadow-2xl border border-gray-200 w-[340px] max-w-[92vw] max-h-[82dvh] overflow-y-auto"
+        role="dialog"
+        aria-label={initial ? "Edit annotation" : "Add annotation"}
         style={{
-          left: `${leftPct}%`,
-          top: above ? `${topPct}%` : `${topPct}%`,
+          left: `clamp(min(170px, 46vw), ${leftPct}%, calc(100% - min(170px, 46vw)))`,
+          top: `${topPct}%`,
           transform: above
             ? "translate(-50%, calc(-100% - 16px))"
             : "translate(-50%, 16px)",
@@ -152,19 +160,40 @@ export default function AnnotationPopover({
           </div>
         </div>
 
-        {/* Text area */}
+        <label className="block px-4 pb-2 text-xs font-medium text-gray-700">
+          <span className="sr-only">Annotation type</span>
+          <select
+            aria-label="Annotation type"
+            value={kind}
+            onChange={(e) => setKind(e.target.value as AnnotationKind)}
+            className="w-full min-h-11 text-base rounded-lg bg-white border border-gray-300 px-3 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          >
+            {(Object.keys(ANNOTATION_FORMATS) as AnnotationKind[]).map((key) =>
+              <option key={key} value={key}>{ANNOTATION_FORMATS[key].label}</option>,
+            )}
+          </select>
+        </label>
         <div className="px-4 pb-2">
+          {format.hint && <p className="mb-1 text-xs text-gray-600">{format.hint}</p>}
           <textarea
             ref={textareaRef}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => setDrafts({ ...drafts, [kind]: e.target.value })}
             onKeyDown={(e) => {
               if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) handleSave();
             }}
-            rows={3}
-            placeholder="Add a note…"
-            className="w-full text-sm text-gray-900 placeholder-gray-400 border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"
+            rows={kind === "tab" ? 4 : kind === "text" ? 3 : 2}
+            aria-label={kind === "text" ? "Annotation text" : format.label}
+            placeholder={format.placeholder}
+            spellCheck={kind === "text"}
+            autoCapitalize={kind === "text" ? undefined : "off"}
+            className={`w-full ${kind === "tab" ? "font-mono whitespace-pre" : ""} text-base text-gray-900 placeholder-gray-400 border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none`}
           />
+          {kind !== "text" && text.trim() && (
+            parsed.content ? <div className="max-h-24 overflow-auto rounded border border-gray-200 px-2 py-1">
+              <AnnotationContent content={parsed.content} />
+            </div> : <p className="text-xs text-red-700" role="status">{parsed.error}</p>
+          )}
         </div>
 
         {/* Label row */}
@@ -221,7 +250,7 @@ export default function AnnotationPopover({
           <button
             type="button"
             onClick={handleSave}
-            disabled={!text.trim()}
+            disabled={!parsed.content}
             className="flex-1 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-colors"
           >
             {initial ? "Save" : "Add"}

@@ -5,10 +5,11 @@ import { v4 as uuidv4 } from "uuid";
 import { useScoreStore } from "@/store/score-store";
 import type { Annotation } from "@/lib/schema";
 import AnnotationPopover from "./AnnotationPopover";
+import AnnotationContent from "./AnnotationContent";
+import { parseAnnotationContent, type AnnotationDraft } from "@/lib/annotation-content";
 import { logEvent, scoreTypeOf } from "@/lib/analytics";
 
 type Color = Annotation["color"];
-type Visibility = Annotation["visibility"];
 
 const COLOR_CLASSES: Record<Color, { bg: string; border: string; text: string; tail: string }> = {
   yellow: { bg: "bg-yellow-200", border: "border-yellow-400", text: "text-yellow-900", tail: "#fef08a" },
@@ -174,9 +175,7 @@ export default function AnnotationLayer() {
     applyPatches([{ op: "update_annotation", id: drag.id, updates: { anchorX: newX, anchorY: newY } }]);
   };
 
-  const handleCreate = (data: {
-    text: string; color: Color; visibility: Visibility; label: string;
-  }) => {
+  const handleCreate = (data: AnnotationDraft) => {
     if (!pendingAnchor) return;
     logEvent({ event: "annotation_create", scoreType: scoreTypeOf(score) });
     applyPatches([{
@@ -185,10 +184,7 @@ export default function AnnotationLayer() {
         id: uuidv4(),
         anchorX: pendingAnchor.x,
         anchorY: pendingAnchor.y,
-        text: data.text,
-        color: data.color,
-        visibility: data.visibility,
-        label: data.label,
+        ...data,
         createdAt: Date.now(),
       },
     }]);
@@ -197,7 +193,7 @@ export default function AnnotationLayer() {
 
   const handleUpdate = (
     id: string,
-    updates: { text?: string; color?: Color; visibility?: Visibility; label?: string }
+    updates: AnnotationDraft
   ) => {
     logEvent({ event: "annotation_edit", scoreType: scoreTypeOf(score) });
     applyPatches([{ op: "update_annotation", id, updates }]);
@@ -237,6 +233,8 @@ export default function AnnotationLayer() {
       {/* Annotation bubbles */}
       {filteredAnnotations.map((ann) => {
         const cls = COLOR_CLASSES[ann.color] ?? COLOR_CLASSES.yellow;
+        const content = parseAnnotationContent(ann.kind ?? "text", ann.text, score.timeSignature).content;
+        const isTab = content?.kind === "tab";
         // Visual offset while a drag is in progress for THIS bubble. The
         // anchor on the model doesn't change until pointer-up; we just
         // shift the bubble in screen space so the user sees it follow
@@ -263,7 +261,7 @@ export default function AnnotationLayer() {
             onPointerUp={(e) => handleBubblePointerUp(e, ann)}
           >
             <div
-              className={`relative rounded-lg border px-2.5 py-1.5 text-xs shadow-md cursor-pointer max-w-[180px] min-w-[44px] min-h-[36px] flex flex-col justify-center ${cls.bg} ${cls.border} ${cls.text}`}
+              className={`relative rounded-lg border px-2.5 py-1.5 text-xs shadow-md cursor-pointer ${isTab ? "w-max max-w-[min(280px,80vw)]" : "max-w-[180px]"} min-w-[44px] min-h-[36px] flex flex-col justify-center ${cls.bg} ${cls.border} ${cls.text}`}
               title={ann.text}
             >
               {ann.label && (
@@ -271,7 +269,7 @@ export default function AnnotationLayer() {
                   {ann.label}
                 </span>
               )}
-              <span className="leading-tight line-clamp-2">{ann.text}</span>
+              <AnnotationContent content={content ?? { kind: "text", text: ann.text }} />
             </div>
             {/* Tail triangle */}
             <div
@@ -293,6 +291,7 @@ export default function AnnotationLayer() {
         <AnnotationPopover
           anchorX={pendingAnchor.x}
           anchorY={pendingAnchor.y}
+          timeSignature={score.timeSignature}
           onSave={handleCreate}
           onClose={handleClose}
         />
@@ -303,7 +302,9 @@ export default function AnnotationLayer() {
         <AnnotationPopover
           anchorX={editingAnnotation.anchorX}
           anchorY={editingAnnotation.anchorY}
+          key={editingAnnotation.id}
           initial={editingAnnotation}
+          timeSignature={score.timeSignature}
           onSave={(data) => handleUpdate(editingAnnotation.id, data)}
           onDelete={() => handleDelete(editingAnnotation.id)}
           onClose={handleClose}
