@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ChordChartView from "../ChordChartView";
 import { DEFAULT_UI_STATE, useScoreStore } from "@/store/score-store";
 import type { Score } from "@/lib/schema";
+import { clearEditTrace, formatEditTrace, startEditTrace } from "@/lib/edit-trace";
 
 const original = "|G G#11 | G6 G | D | D      |G G#11 |G6 G | D | D";
 const score: Score = {
@@ -24,7 +25,7 @@ beforeEach(async () => {
   root = createRoot(container);
   await act(async () => root.render(<ChordChartView score={score} />));
 });
-afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
+afterEach(async () => { clearEditTrace(); await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
 function button(name: string) {
   const found = [...container.querySelectorAll("button")].find(b => (b.getAttribute("aria-label") || b.textContent) === name);
   expect(found).toBeDefined(); return found!;
@@ -120,4 +121,22 @@ it("renders an in-place token draft and only changes the score on Enter", async 
   })));
   expect(useScoreStore.getState().score!.sections[0].lines[0].chords).toBe(original.replace("|G ", "|A "));
   expect(useScoreStore.getState().historyIndex).toBe(1);
+});
+
+it("records pointer controls, navigation and canceled preview without chord text", async () => {
+  startEditTrace();
+  const control = button("Edit chords: Bridge, line 1");
+  await act(async () => control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" })));
+  await click(control);
+  const field = container.querySelector("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "D#m7");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+  });
+  await click(button("Cancel"));
+  const trace = JSON.parse(formatEditTrace());
+  expect(trace.counts).toMatchObject({ "mouse-control": 1, "open-chord-row": 1, "arrow-left": 1, preview: 1, cancel: 1 });
+  expect(trace.counts.commit).toBeUndefined();
+  expect(formatEditTrace()).not.toContain("D#m7");
 });

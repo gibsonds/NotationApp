@@ -14,6 +14,7 @@
 // drifting apart.
 
 import type { Score } from "@/lib/schema";
+import { recordEditTrace, startEditTraceSync } from "@/lib/edit-trace";
 import type { SongBankEntry } from "@/lib/song-bank";
 import { getSongs, saveSong, updateSong } from "@/lib/song-bank";
 import {
@@ -73,10 +74,12 @@ export async function saveScoreToSongbook(
     });
     // updateSong returns null when the local write failed (iOS quota). Keep an
     // in-memory entry so the cloud push still runs and the work isn't lost.
+    recordEditTrace(updated ? "songbook-write" : "songbook-write-failed", undefined, score);
     entry = updated ?? { ...existing, title, score, savedAt: now, pendingSync: true };
   } else {
     created = true;
     const fresh = saveSong(title, score);
+    recordEditTrace(fresh ? "songbook-write" : "songbook-write-failed", undefined, score);
     if (fresh) updateSong(fresh.id, { pendingSync: true });
     entry = fresh
       ? { ...fresh, pendingSync: true }
@@ -84,6 +87,7 @@ export async function saveScoreToSongbook(
   }
 
   if (!CLOUD_ENABLED) return { entry, cloud: "disabled", created };
+  const endTraceSync = startEditTraceSync(score);
 
   try {
     // No expectedVersion: an explicit user save is authoritative and must not
@@ -97,6 +101,7 @@ export async function saveScoreToSongbook(
       folder: entry.folder ?? null,
     });
     updateSong(entry.id, { cloudVersion: dto.version, pendingSync: false });
+    endTraceSync("sync-ack");
     return { entry, cloud: "ok", created };
   } catch (err) {
     // Never report a phantom success. Keep it pendingSync so syncSongbook
@@ -110,6 +115,7 @@ export async function saveScoreToSongbook(
     });
     const message = err instanceof Error ? err.message : "Cloud save failed";
     if (!isTransient(err)) {
+      endTraceSync("sync-failed");
       if (typeof window !== "undefined") {
         window.dispatchEvent(
           new CustomEvent("notation-persist-failed", {
@@ -119,6 +125,7 @@ export async function saveScoreToSongbook(
       }
       return { entry, cloud: "failed", created, error: message };
     }
+    endTraceSync("sync-queued");
     return { entry, cloud: "offline", created, error: message };
   }
 }

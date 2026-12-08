@@ -4,6 +4,7 @@ import { Fragment, useState, useRef, useEffect, useMemo } from "react";
 import { Score, ChordChartSection, ScorePatch, Riff } from "@/lib/schema";
 import { RiffChipRow } from "@/components/RiffChip";
 import { inferKey } from "@/lib/key-inference";
+import { recordEditTrace, traceEditingKey } from "@/lib/edit-trace";
 
 /** Shared empty index — a fresh Map per render would defeat memoization. */
 const EMPTY_RIFF_LINES: Map<number, Riff[]> = new Map();
@@ -1187,6 +1188,12 @@ export default function ChordChartView({ score, performMode = false, performColu
   const [chordDraft, setChordDraft] = useState<{
     scoreId: string; edit: EditState | TextEditState; text: string;
   } | null>(null);
+  useEffect(() => {
+    if (editing && !performMode) recordEditTrace("open-chord");
+  }, [editing, performMode]);
+  useEffect(() => {
+    if (textEditing && !performMode) recordEditTrace(textEditing.field === "chords" ? "open-chord-row" : "open-lyrics");
+  }, [textEditing, performMode]);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [headerContextMenu, setHeaderContextMenu] = useState<HeaderContextMenuState | null>(null);
   // Edit mode drives what a single tap does — the iPad-friendly replacement
@@ -1483,7 +1490,7 @@ export default function ChordChartView({ score, performMode = false, performColu
     setTextEditing(null);
   };
 
-  const handleTextCancel = () => setTextEditing(null);
+  const handleTextCancel = () => { recordEditTrace("cancel"); setTextEditing(null); };
 
   const handleAddLine = (sectionId: string) => {
     if (performMode) return;
@@ -1775,6 +1782,7 @@ export default function ChordChartView({ score, performMode = false, performColu
     }
     if (newChord === null) {
       // Cancel — no patch
+      recordEditTrace("cancel");
       setEditing(null);
       if (mode !== "blur") focusLine(editing);
       return;
@@ -1944,6 +1952,19 @@ export default function ChordChartView({ score, performMode = false, performColu
     <div
       className={wrapperClass}
       style={printVars}
+      onPointerDownCapture={performMode ? undefined : (e) => {
+        if (!(e.target instanceof Element)) return;
+        const type = e.pointerType === "touch" ? "touch" : e.pointerType === "pen" ? "pen" : "mouse";
+        const region = e.target.closest("input,textarea") ? "editor"
+          : e.target.closest("button,select,label") ? "control" : "chart";
+        recordEditTrace(`${type}-${region}`);
+      }}
+      onKeyDownCapture={performMode ? undefined : (e) => {
+        if (e.nativeEvent.isComposing) return;
+        const event = traceEditingKey(e.key, e.altKey || e.ctrlKey || e.metaKey || e.shiftKey);
+        if (event) recordEditTrace(event);
+      }}
+
     >
       {/* Style + print controls — on-screen only (hidden via .print-hide). */}
       {!performMode && (
@@ -2193,7 +2214,11 @@ export default function ChordChartView({ score, performMode = false, performColu
               onLineKeyDown={handleLineKeyDown}
               textEditing={textEditing}
               chordPreview={chordPreview}
-              onChordTextDraft={(text) => textEditing && setChordDraft({ scoreId: score.id, edit: textEditing, text })}
+              onChordTextDraft={(text) => {
+                if (!textEditing) return;
+                if (chordDraft?.edit !== textEditing) recordEditTrace("preview");
+                setChordDraft({ scoreId: score.id, edit: textEditing, text });
+              }}
               onTextCommit={handleTextCommit}
               onTextCancel={handleTextCancel}
               onAddLine={handleAddLine}
@@ -2251,7 +2276,10 @@ export default function ChordChartView({ score, performMode = false, performColu
             key={`${editing.sectionId}-${editing.lineIdx}-${editing.col}-${editSession}`}
             initialValue={editing.initialValue}
             wordLabel={wordLabel}
-            onDraftChange={(text) => setChordDraft({ scoreId: score.id, edit: editing, text })}
+            onDraftChange={(text) => {
+              if (chordDraft?.edit !== editing) recordEditTrace("preview");
+              setChordDraft({ scoreId: score.id, edit: editing, text });
+            }}
             onSubmit={(val, mode) => handleEditingChange(val, mode)}
             onCancel={(restoreFocus = true) => handleEditingChange(null, restoreFocus ? "close" : "blur")}
           />

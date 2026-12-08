@@ -1,6 +1,7 @@
 "use client";
 
 import type { Score } from "@/lib/schema";
+import { startEditTraceSync } from "@/lib/edit-trace";
 import type { SongDTO } from "@/lib/song-cloud-types";
 import { CLOUD_ENABLED, cloudPutSong, isTransient, enqueueOffline, isConflictError } from "@/lib/song-cloud";
 import { getSongs, updateSong } from "@/lib/song-bank";
@@ -95,6 +96,7 @@ export async function autosaveToCloud(
   // syncSongbook if this push never lands (flaky network, tab closed mid-push,
   // conflict left unresolved). Cleared below once the push is confirmed.
   if (localEntry) updateSong(songId, { pendingSync: true });
+  const endTraceSync = startEditTraceSync(score);
 
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(SAVING_EVENT));
@@ -116,6 +118,7 @@ export async function autosaveToCloud(
     }
     lastPushedScore = score;
     lastPushedSongId = songId;
+    endTraceSync("sync-ack");
     if (typeof window !== "undefined") {
       window.dispatchEvent(
         new CustomEvent(SAVED_EVENT, { detail: { ts: now } })
@@ -167,6 +170,7 @@ export async function autosaveToCloud(
                 new CustomEvent(SAVED_EVENT, { detail: { ts: now2 } }),
               );
             }
+            endTraceSync("sync-ack");
             return true;
           } catch (retryErr) {
             // The retry itself can race-conflict (someone else wrote
@@ -175,6 +179,7 @@ export async function autosaveToCloud(
           }
         }
       }
+      endTraceSync("sync-conflict");
       // Real conflicts (or no base to merge against) → modal.
       if (typeof window !== "undefined") {
         window.dispatchEvent(
@@ -187,6 +192,7 @@ export async function autosaveToCloud(
       return false;
     }
     if (isTransient(err)) {
+      endTraceSync("sync-queued");
       enqueueOffline({
         type: "put",
         id: songId,
@@ -198,6 +204,7 @@ export async function autosaveToCloud(
         window.dispatchEvent(new CustomEvent(OFFLINE_EVENT));
       }
     } else {
+      endTraceSync("sync-failed");
       console.warn("[cloud-autosave] non-transient failure", err);
     }
     return false;

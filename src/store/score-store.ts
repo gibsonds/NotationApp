@@ -1,3 +1,4 @@
+import { recordEditTraceCommit, recordEditTracePersist } from "@/lib/edit-trace";
 import { songbookStorageKey } from "@/lib/songbook-storage";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
@@ -485,6 +486,9 @@ export const useScoreStore = create<ProjectState>()(
     for (const patch of patches) {
       current = applyPatch(current, patch);
     }
+    if (current !== state.score && patches.some(p => ["update_section_line", "add_section_line", "remove_section_line"].includes(p.op))) {
+      recordEditTraceCommit(current);
+    }
 
     let newHistory = [
       ...state.history.slice(0, state.historyIndex + 1),
@@ -929,6 +933,7 @@ export const useScoreStore = create<ProjectState>()(
         setItem: (name, value) => {
           try {
             localStorage.setItem(name, JSON.stringify(value));
+            recordEditTracePersist((value.state as Partial<ProjectState>).score, true);
             // Clear any prior failure indicator on success.
             if (typeof window !== "undefined") {
               window.dispatchEvent(new CustomEvent("notation-persist-ok"));
@@ -937,6 +942,7 @@ export const useScoreStore = create<ProjectState>()(
             // Surface the failure rather than silently dropping. PersistFailureBanner
             // listens for this event and shows a visible warning so a previous
             // recurrence (2-hour data loss) can't happen quietly again.
+            recordEditTracePersist((value.state as Partial<ProjectState>).score, false);
             console.warn("[store] localStorage persist failed:", e);
             if (typeof window !== "undefined") {
               window.dispatchEvent(
