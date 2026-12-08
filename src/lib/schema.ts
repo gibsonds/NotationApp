@@ -223,11 +223,14 @@ export type ChordChartSection = z.infer<typeof ChordChartSectionSchema>;
 
 // ── Annotation ─────────────────────────────────────────────────────────────
 
+export const AnnotationKindSchema = z.enum(["text", "chord", "tab", "notes"]);
+
 export const AnnotationSchema = z.object({
   id: z.string(),
   anchorX: z.number().min(0).max(1),
   anchorY: z.number().min(0).max(1),
   text: z.string(),
+  kind: AnnotationKindSchema.optional(),
   color: z.enum(["yellow", "blue", "pink", "green"]).default("yellow"),
   visibility: z.enum(["shared", "personal"]).default("shared"),
   label: z.string().default(""),
@@ -637,6 +640,7 @@ export const ScorePatchSchema = z.discriminatedUnion("op", [
     id: z.string(),
     updates: z.object({
       text: z.string().optional(),
+      kind: AnnotationKindSchema.optional(),
       color: z.enum(["yellow", "blue", "pink", "green"]).optional(),
       visibility: z.enum(["shared", "personal"]).optional(),
       label: z.string().optional(),
