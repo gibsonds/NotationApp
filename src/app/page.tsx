@@ -44,6 +44,7 @@ import AnnotationLayer from "@/components/AnnotationLayer";
 import AnnotateToggle from "@/components/AnnotateToggle";
 import AnnotationFilterBar from "@/components/AnnotationFilterBar";
 import { cleanScoreOverflow } from "@/lib/score-cleanup";
+import { installChartPrintTitle } from "@/lib/chart-print-title";
 import DebugOverlay from "@/components/DebugOverlay";
 import { logEvent, scoreTypeOf, type ScoreType } from "@/lib/analytics";
 
@@ -364,28 +365,28 @@ export default function Home() {
     }
   }, []);
 
+  const chartPrintTitle = useRef<ReturnType<typeof installChartPrintTitle> | null>(null);
+  useEffect(() => {
+    const controller = installChartPrintTitle(window, () => {
+      const currentScore = useScoreStore.getState().score;
+      return currentScore?.sections.length ? currentScore.title : undefined;
+    });
+    chartPrintTitle.current = controller;
+    return () => {
+      chartPrintTitle.current = null;
+      controller.dispose();
+    };
+  }, []);
+
   const handlePrint = useCallback(() => {
-    const isChordChart = !!(score?.sections && score.sections.length > 0);
+    const isChordChart = !!score?.sections.length;
     if (!isChordChart && printFnRef.current) {
       printFnRef.current();
       return;
     }
-    // Chord-chart mode: native window.print() with @media print CSS doing
-    // the heavy lifting. We blank document.title for the duration of the
-    // print so Chrome's auto-added top-center header (which shows the tab
-    // title) prints empty. CSS @page margin-box rules clear the rest.
-    const prevTitle = document.title;
-    document.title = "";
-    window.print();
-    // The print dialog is modal and blocks until dismissed; afterprint fires
-    // once. Use it to restore the title cleanly. Fallback timeout in case
-    // the event doesn't land (some browsers).
-    const restore = () => {
-      document.title = prevTitle;
-      window.removeEventListener("afterprint", restore);
-    };
-    window.addEventListener("afterprint", restore);
-    setTimeout(restore, 30000);
+    // Print CSS suppresses browser headers independently of the job title.
+    if (chartPrintTitle.current) chartPrintTitle.current.print();
+    else window.print();
   }, [score]);
 
   const [loopEnabled, setLoopEnabled] = useState(false);
