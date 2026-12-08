@@ -44,6 +44,7 @@ type LabelPosition = "above" | "left" | "right";
 type EditMode = "lyrics" | "chords" | "bars";
 import {
   findTokenAtColumn,
+  expandTabs,
   tokenizeChordLine,
   setChordAtColumn,
   findNextWordStartCol,
@@ -87,6 +88,7 @@ interface EditState {
 }
 
 type ChartCursor = Pick<EditState, "sectionId" | "lineIdx" | "col">;
+type ChordPreview = { sectionId: string; lineIdx: number; text: string; col?: number };
 
 /** Text-editing state — editing a whole line's raw text as a textarea. `field`
  *  selects which of the two monospace strings is being edited: "lyrics" (the
@@ -96,6 +98,38 @@ interface TextEditState {
   sectionId: string;
   lineIdx: number;
   field: "lyrics" | "chords";
+}
+
+/** One placement algorithm for the on-chart draft and the committed edit. */
+function placeEditedChord(chords: string, editing: EditState, newChord: string, nudge = 0) {
+  const placeCol = Math.max(0, editing.col + nudge);
+
+  let newChords = chords;
+  if (editing.originalToken && nudge === 0) {
+    // Editing in place must not run collision avoidance: a bar is allowed
+    // directly beside a chord (|Am). Merely visiting it must never move it.
+    newChords = setChordAtColumn(newChords, editing.originalToken.start, newChord);
+  } else if (editing.originalToken) {
+    newChords = setChordAtColumn(newChords, editing.originalToken.start, "");
+  }
+  let placedCol = placeCol;
+  if (newChord !== "" && (!editing.originalToken || nudge !== 0)) {
+    // Don't clobber a different token (e.g. a bar line) sitting at the
+    // target column. If the destination is already occupied by something
+    // other than the token we're moving, slide the placement to right
+    // after that token so a moved chord lands adjacent to a bar instead
+    // of replacing it.
+    let targetCol = placeCol;
+    const slack = newChord === "|" ? 0 : 1;
+    let collision = findTokenAtColumn(newChords, targetCol, slack);
+    while (collision) {
+      targetCol = collision.start + collision.len + (collision.text === "|" || newChord === "|" ? 0 : 1);
+      collision = findTokenAtColumn(newChords, targetCol, slack);
+    }
+    newChords = setChordAtColumn(newChords, targetCol, newChord);
+    placedCol = targetCol;
+  }
+  return { newChords, placedCol };
 }
 
 /**
@@ -119,6 +153,8 @@ function SectionBlock({
   onLineFocus,
   onLineKeyDown,
   textEditing,
+  chordPreview,
+  onChordTextDraft,
   onTextCommit,
   onTextCancel,
   onAddLine,
@@ -146,6 +182,8 @@ function SectionBlock({
   onLineFocus: (sectionId: string, lineIdx: number) => void;
   onLineKeyDown: (e: React.KeyboardEvent<HTMLDivElement>, sectionId: string, lineIdx: number) => void;
   textEditing: TextEditState | null;
+  chordPreview: ChordPreview | null;
+  onChordTextDraft: (text: string) => void;
   onTextCommit: (text: string) => void;
   onTextCancel: () => void;
   onAddLine: (sectionId: string) => void;
@@ -227,7 +265,9 @@ function SectionBlock({
             !!editing && editing.sectionId === section.id && editing.lineIdx === i;
           const isTextEditingThisLine =
             !!textEditing && textEditing.sectionId === section.id && textEditing.lineIdx === i;
-          const highlightCol = isEditingThisLine ? editing!.col
+          const preview = chordPreview?.sectionId === section.id && chordPreview.lineIdx === i ? chordPreview : null;
+          const editingChordText = isTextEditingThisLine && textEditing!.field === "chords";
+          const highlightCol = isEditingThisLine ? (preview?.col ?? editing!.col)
             : cursor?.sectionId === section.id && cursor.lineIdx === i ? cursor.col : null;
           const markerClasses = [
             line.highlight ? "bg-yellow-300/20 -mx-2 px-2 rounded" : "",
@@ -292,15 +332,14 @@ function SectionBlock({
                   style={{ left: `${highlightCol}ch` }}
                 />
               )}
-              {isTextEditingThisLine && textEditing!.field === "chords" ? (
-                <EditableLyricLine
-                  initialText={line.chords}
-                  onCommit={onTextCommit}
-                  onCancel={onTextCancel}
-                />
+              {editingChordText ? (
+                <div data-chord-draft className="text-yellow-300 whitespace-pre min-h-[1em]">
+                  {(preview?.text ?? line.chords) || " "}
+                </div>
               ) : (
                 <ClickableChordLine
-                  text={line.chords}
+                  text={preview?.text ?? line.chords}
+                  draft={!!preview}
                   highlightCol={highlightCol}
                   onColumnClick={(col) => onLineClick(section.id, i, col)}
                   onContextMenu={(col, x, y) => onLineContextMenu(section.id, i, col, x, y)}
@@ -327,6 +366,15 @@ function SectionBlock({
                   onColumnClick={(col) => onLineClick(section.id, i, col)}
                   onDoubleClick={() => onLineDoubleClick(section.id, i)}
                   onContextMenu={(col, x, y) => onLineContextMenu(section.id, i, col, x, y)}
+                />
+              )}
+              {editingChordText && (
+                <EditableLyricLine
+                  initialText={line.chords}
+                  label="Chord line"
+                  onDraftChange={onChordTextDraft}
+                  onCommit={onTextCommit}
+                  onCancel={onTextCancel}
                 />
               )}
               </div>
@@ -506,10 +554,14 @@ function EditableSectionHeader({
  */
 function EditableLyricLine({
   initialText,
+  label = "Line text",
+  onDraftChange,
   onCommit,
   onCancel,
 }: {
   initialText: string;
+  label?: string;
+  onDraftChange?: (text: string) => void;
   onCommit: (text: string) => void;
   onCancel: () => void;
 }) {
@@ -539,11 +591,14 @@ function EditableLyricLine({
   return (
     <div>
     <textarea
-      aria-label="Line text"
+      aria-label={label}
       ref={ref}
       value={value}
       rows={rows}
-      onChange={(e) => setValue(e.target.value)}
+      onChange={(e) => {
+        setValue(e.target.value);
+        onDraftChange?.(e.target.value);
+      }}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           e.preventDefault();
@@ -771,11 +826,13 @@ function useLongPress(onLongPress: (clientX: number, clientY: number) => void, m
 function ClickableChordLine({
   text,
   highlightCol,
+  draft,
   onColumnClick,
   onContextMenu,
   children,
 }: {
   text: string;
+  draft?: boolean;
   highlightCol: number | null;
   onColumnClick: (col: number) => void;
   onContextMenu: (col: number, clientX: number, clientY: number) => void;
@@ -802,6 +859,7 @@ function ClickableChordLine({
   return (
     <div
       className="text-yellow-300 whitespace-pre min-h-[1em] relative cursor-text hover:bg-white/5 select-none [-webkit-touch-callout:none]"
+      data-chord-draft={draft ? "" : undefined}
       onClick={handleClick}
       onContextMenu={handleContextMenu}
       {...handlers}
@@ -952,11 +1010,13 @@ function useKeyboardInset(): number {
 function ChordEntryBar({
   initialValue,
   wordLabel,
+  onDraftChange,
   onSubmit,
   onCancel,
 }: {
   initialValue: string;
   wordLabel: string;
+  onDraftChange: (text: string) => void;
   onSubmit: (newChord: string, mode: SubmitMode) => void;
   onCancel: (restoreFocus?: boolean) => void;
 }) {
@@ -1043,7 +1103,10 @@ function ChordEntryBar({
         ref={inputRef}
         type="text"
         value={value}
-        onChange={(e) => setValue(e.target.value)}
+        onChange={(e) => {
+          setValue(e.target.value);
+          onDraftChange(e.target.value);
+        }}
         onKeyDown={handleKey}
         // A blank input only deletes when the user explicitly presses Enter
         // or Done. Tapping elsewhere must not erase the selected chord.
@@ -1121,6 +1184,9 @@ export default function ChordChartView({ score, performMode = false, performColu
   const [cursor, setCursor] = useState<ChartCursor | null>(null);
   const [editSession, setEditSession] = useState(0);
   const [textEditing, setTextEditing] = useState<TextEditState | null>(null);
+  const [chordDraft, setChordDraft] = useState<{
+    scoreId: string; edit: EditState | TextEditState; text: string;
+  } | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [headerContextMenu, setHeaderContextMenu] = useState<HeaderContextMenuState | null>(null);
   // Edit mode drives what a single tap does — the iPad-friendly replacement
@@ -1260,6 +1326,21 @@ export default function ChordChartView({ score, performMode = false, performColu
   // and a newly-added section (not yet in form) would always be appended at
   // the end instead of at the clicked position.
   const displayOrder: ChordChartSection[] = score.sections;
+  let chordPreview: ChordPreview | null = null;
+  if (!performMode && chordDraft?.scoreId === score.id) {
+    if (editing && chordDraft.edit === editing) {
+      const line = sectionMap.get(editing.sectionId)?.lines[editing.lineIdx];
+      if (line) {
+        const { newChords, placedCol } = placeEditedChord(line.chords, editing, chordDraft.text.trim());
+        chordPreview = { sectionId: editing.sectionId, lineIdx: editing.lineIdx, text: newChords, col: placedCol };
+      }
+    } else if (textEditing?.field === "chords" && chordDraft.edit === textEditing) {
+      chordPreview = {
+        sectionId: textEditing.sectionId, lineIdx: textEditing.lineIdx,
+        text: expandTabs(chordDraft.text.replace(/\n/g, " ")),
+      };
+    }
+  }
 
   const formDisplay = (() => {
     if (!score.form || score.form.length === 0) return null;
@@ -1348,7 +1429,7 @@ export default function ChordChartView({ score, performMode = false, performColu
     // collapse to spaces (a chord overlay is a single line); the patch layer
     // expands tabs. To split a long line, use Reflow / Split from the menu.
     if (textEditing.field === "chords") {
-      const nextChords = newText.replace(/\n/g, " ");
+      const nextChords = expandTabs(newText.replace(/\n/g, " "));
       if (nextChords !== oldLine.chords) {
         applyPatches([{
           op: "update_section_line",
@@ -1714,33 +1795,7 @@ export default function ChordChartView({ score, performMode = false, performColu
     // column over from where it currently sits, rather than back at its own
     // column. Everything else writes at the current editing column.
     const nudge = mode === "step-left" ? -1 : mode === "step-right" ? 1 : 0;
-    const placeCol = Math.max(0, editing.col + nudge);
-
-    let newChords = line.chords;
-    if (editing.originalToken && nudge === 0) {
-      // Editing in place must not run collision avoidance: a bar is allowed
-      // directly beside a chord (|Am). Merely visiting it must never move it.
-      newChords = setChordAtColumn(newChords, editing.originalToken.start, newChord);
-    } else if (editing.originalToken) {
-      newChords = setChordAtColumn(newChords, editing.originalToken.start, "");
-    }
-    let placedCol = placeCol;
-    if (newChord !== "" && (!editing.originalToken || nudge !== 0)) {
-      // Don't clobber a different token (e.g. a bar line) sitting at the
-      // target column. If the destination is already occupied by something
-      // other than the token we're moving, slide the placement to right
-      // after that token so a moved chord lands adjacent to a bar instead
-      // of replacing it.
-      let targetCol = placeCol;
-      const slack = newChord === "|" ? 0 : 1;
-      let collision = findTokenAtColumn(newChords, targetCol, slack);
-      while (collision) {
-        targetCol = collision.start + collision.len + (collision.text === "|" || newChord === "|" ? 0 : 1);
-        collision = findTokenAtColumn(newChords, targetCol, slack);
-      }
-      newChords = setChordAtColumn(newChords, targetCol, newChord);
-      placedCol = targetCol;
-    }
+    const { newChords, placedCol } = placeEditedChord(line.chords, editing, newChord, nudge);
 
     if (newChords !== line.chords) {
       applyPatches([{
@@ -2137,6 +2192,8 @@ export default function ChordChartView({ score, performMode = false, performColu
               onLineFocus={handleLineFocus}
               onLineKeyDown={handleLineKeyDown}
               textEditing={textEditing}
+              chordPreview={chordPreview}
+              onChordTextDraft={(text) => textEditing && setChordDraft({ scoreId: score.id, edit: textEditing, text })}
               onTextCommit={handleTextCommit}
               onTextCancel={handleTextCancel}
               onAddLine={handleAddLine}
@@ -2194,6 +2251,7 @@ export default function ChordChartView({ score, performMode = false, performColu
             key={`${editing.sectionId}-${editing.lineIdx}-${editing.col}-${editSession}`}
             initialValue={editing.initialValue}
             wordLabel={wordLabel}
+            onDraftChange={(text) => setChordDraft({ scoreId: score.id, edit: editing, text })}
             onSubmit={(val, mode) => handleEditingChange(val, mode)}
             onCancel={(restoreFocus = true) => handleEditingChange(null, restoreFocus ? "close" : "blur")}
           />

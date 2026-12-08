@@ -78,3 +78,46 @@ it("saves replacement of the duplicate only and supports undo", async () => {
   await act(async () => useScoreStore.getState().undo());
   expect(useScoreStore.getState().score!.sections).toEqual(score.sections);
 });
+
+it("renders a whole-row draft in the chart without writing it, and cancels cleanly", async () => {
+  await click(button("Edit chords: Bridge, line 1"));
+  const field = container.querySelector("textarea")!;
+  const edited = "|C#m    B";
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, edited);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const row = container.querySelector('[data-bar-line="bridge-0"]')!;
+  expect(row.querySelector("[data-chord-draft]")?.textContent).toBe(edited);
+  expect(useScoreStore.getState().score!.sections[0].lines[0].chords).toBe(original);
+  expect(useScoreStore.getState().historyIndex).toBe(0);
+  await click(button("Cancel"));
+  expect(row.querySelector("[data-chord-draft]")).toBeNull();
+  expect(useScoreStore.getState().score!.sections).toEqual(score.sections);
+});
+
+it("renders an in-place token draft and only changes the score on Enter", async () => {
+  const row = container.querySelector('[data-bar-line="bridge-0"]')!;
+  await act(async () => row.dispatchEvent(new KeyboardEvent("keydown", {
+    key: "Enter", bubbles: true, cancelable: true,
+  })));
+  const field = container.querySelector<HTMLInputElement>('input[aria-label="Chord"]')!;
+  expect(field.value).toBe("|");
+  await act(async () => field.dispatchEvent(new KeyboardEvent("keydown", {
+    key: "ArrowRight", ctrlKey: true, bubbles: true, cancelable: true,
+  })));
+  const input = container.querySelector<HTMLInputElement>('input[aria-label="Chord"]')!;
+  expect(input.value).toBe("G");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "A");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(row.querySelector("[data-chord-draft]")?.textContent).toBe(original.replace("|G ", "|A "));
+  expect(useScoreStore.getState().historyIndex).toBe(0);
+  expect(useScoreStore.getState().score!.sections[0].lines[0].chords).toBe(original);
+  await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", {
+    key: "Enter", bubbles: true, cancelable: true,
+  })));
+  expect(useScoreStore.getState().score!.sections[0].lines[0].chords).toBe(original.replace("|G ", "|A "));
+  expect(useScoreStore.getState().historyIndex).toBe(1);
+});
