@@ -1,0 +1,84 @@
+name: Validate targeted dependency remediation
+on:
+  push:
+    branches: [security/2026-12-07-dependency-remediation]
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Resolve narrowly scoped patched packages
+        run: |
+          cp package-lock.json "$RUNNER_TEMP/original-package-lock.json"
+          node <<'NODE'
+          const fs = require('fs');
+          const p = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          p.overrides ??= {};
+          p.overrides['@typescript-eslint/typescript-estree'] ??= {};
+          p.overrides['@typescript-eslint/typescript-estree'].minimatch = '11.0.10';
+          p.overrides.eslint = { 'cross-spawn': '7.1.1' };
+          p.overrides['happy-dom'] = { ws: '8.23.0' };
+          fs.writeFileSync('package.json', JSON.stringify(p, null, 2) + '\n');
+          NODE
+          npm install --package-lock-only --ignore-scripts --no-audit
+          npm update node-gyp --package-lock-only --ignore-scripts --no-audit
+          # Prefer a supported node-gyp version with a fixed tar dependency.
+          # Only test a scoped major-version override if the normal update is insufficient.
+          if node -e 'const p=require("./package-lock.json").packages; process.exit(Object.entries(p).some(([k,v])=>/(^|\/)node_modules\/tar$/.test(k) && (Number(v.version.split(".")[0])<8 || /^8\.0\.[01]$/.test(v.version)))?0:1)'; then
+            node <<'NODE'
+          const fs=require('fs');
+          const p=JSON.parse(fs.readFileSync('package.json','utf8'));
+          p.overrides['node-gyp']={tar:'8.0.2'};
+          fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n');
+          NODE
+            npm install --package-lock-only --ignore-scripts --no-audit
+          fi
+          node <<'NODE'
+          const assert=require('node:assert/strict');
+          const before=require(process.env.RUNNER_TEMP+'/original-package-lock.json').packages;
+          const after=require('./package-lock.json').packages;
+          for (const name of Object.keys(after[''].dependencies)) {
+            assert.equal(after['node_modules/'+name]?.version,before['node_modules/'+name]?.version,'Unexpected direct runtime dependency update: '+name);
+          }
+          for (const [key,pkg] of Object.entries(after)) {
+            if (/node_modules\/(tar|cross-spawn|ws|minimatch|node-gyp|opensheetmusicdisplay)$/.test(key)) console.log(key,pkg.version);
+          }
+          NODE
+          git diff -- package.json package-lock.json
+      - name: Install and audit candidate
+        run: |
+          npm ci
+          npm ci --prefix infra
+          node scripts/security-audit.mjs
+      - name: Regression tests and infrastructure build
+        run: |
+          npx tsc --noEmit
+          npm test
+          npm run test:static-security
+          python3 -m unittest discover -s scripts/tests -p 'test_charts_release.py'
+          npm run build --prefix infra
+      - name: Build credential-free authenticated static frontend
+        run: |
+          set -euo pipefail
+          STASH="$(mktemp -d)"
+          mv src/app/api "$STASH/api"
+          trap 'mv "$STASH/api" src/app/api; rmdir "$STASH"' EXIT
+          STATIC_EXPORT=1 BASE_PATH="" NEXT_PUBLIC_API_BASE="/auth-api" NEXT_PUBLIC_COOKIE_SESSIONS=1 NEXT_PUBLIC_SUITE_HOME="https://app.collisionstorm.com" NEXT_PUBLIC_OAUTH_ISSUER="https://api.oauth42.com" NEXT_PUBLIC_OAUTH_CLIENT_ID="oauth42_app_ce567578a0c9471dbb6f2cdec36b91f4" ./node_modules/.bin/next build --webpack
+          node scripts/harden-static.mjs out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: targeted-dependency-candidate
+          path: |
+            package.json
+            package-lock.json
+            security-audit-*.json
+          retention-days: 14
