@@ -148,7 +148,7 @@ async function probeActiveBar(page: Page): Promise<OverlayProbe> {
     );
     if (!overlay) return { found: false };
     const rect = overlay.getBoundingClientRect();
-    const lineWrapper = overlay.parentElement;
+    const lineWrapper = overlay.closest<HTMLElement>("[data-bar-line]");
     const activeLineKey = lineWrapper?.getAttribute("data-bar-line") ?? undefined;
     // Walk up to find the nearest scrollable ancestor.
     let scrollContainer: HTMLElement | null = lineWrapper;
@@ -395,12 +395,11 @@ test.describe("Auto-scroll: pause / continue transport", () => {
     // Tap Continue. End-of-song reset means elapsed is back at 0, so
     // the active bar should be on the first line (v-0).
     await continueBtn.click();
-    await page.waitForTimeout(300);
-    const afterRestart = await probeActiveBar(page);
-    expect(
-      afterRestart.activeLineKey,
-      `Continue after end-of-song should restart from v-0, got ${afterRestart.activeLineKey}`,
-    ).toBe("v-0");
+    await expect.poll(async () => (await probeActiveBar(page)).activeLineKey, {
+      message: "Continue after end-of-song should restart from v-0",
+      timeout: 2000,
+      intervals: [50, 100, 100],
+    }).toBe("v-0");
   });
 });
 
