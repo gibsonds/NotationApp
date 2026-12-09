@@ -45,8 +45,12 @@ test("mark a chart section with one tap in Perform and retrieve it from the save
   await page.getByRole("checkbox", { name: /Record chart activity/ }).uncheck();
   const wakeLock = page.getByRole("checkbox", { name: /Keep screen awake/ });
   await wakeLock.uncheck();
-  page.once("dialog", dialog => dialog.accept());
-  await page.getByRole("button", { name: /Start rehearsal/ }).click();
+  const start=page.getByRole("button", { name: /Start rehearsal/ });
+  await expect(start).toBeDisabled();
+  await page.getByRole("checkbox",{name:/Everyone agrees to record/}).check();
+  await expect(start).toBeEnabled();
+  page.once("dialog",async dialog=>{await dialog.dismiss();throw new Error("Start should not open a browser confirmation");});
+  await start.click();
   await expect(marker).toBeVisible();
   await marker.click();
   await expect(perform.getByRole("status").filter({ hasText: "Spot marked" })).toBeVisible();
@@ -55,6 +59,7 @@ test("mark a chart section with one tap in Perform and retrieve it from the save
   await page.getByRole("button", { name: "Stop & save" }).click();
   await expect(page.getByRole("button", { name: "Export activity log" })).toBeVisible();
   await expect(marker).toHaveCount(0);
+  await expect(start).toBeDisabled();
   const events = await page.evaluate(() => new Promise<Array<Record<string, unknown>>>((resolve, reject) => {
     const db = indexedDB.open("charts-rehearsal-v1");
     db.onerror = () => reject(db.error);

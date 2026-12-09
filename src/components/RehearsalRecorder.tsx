@@ -70,7 +70,7 @@ export default function RehearsalRecorder({ onMarkerReady }: { onMarkerReady?: (
   const starting=useRef(false);
   const mounted=useRef(true);
   const uploadingRef=useRef(false);
-  const confirmedConsent=useRef(false);
+  const [consent,setConsent]=useState(false);
   const refresh=async (account:string) => {
     try {
       const rows=await listRehearsals(account);
@@ -157,15 +157,11 @@ export default function RehearsalRecorder({ onMarkerReady }: { onMarkerReady?: (
   },[phase]);
 
   const start=async()=>{
-    if(starting.current || active.current) return;
+    if(starting.current || active.current || !consent) return;
     const account=currentOwner();
     if(!account){setError("Open your signed-in songbook first.");return;}
     if(!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder==="undefined"){
       setError("This browser cannot record audio. Use your own recorder for tonight.");return;
-    }
-    if(!confirmedConsent.current) {
-      if(!confirm("Record the whole rehearsal, including any conversation, only with everyone's consent. Audio stays private; automatic S3 backup is optional. Start recording?")) return;
-      confirmedConsent.current=true;
     }
     starting.current=true;
     setPhase("starting");setError("");setNotice("");setElapsed(0);
@@ -234,9 +230,10 @@ export default function RehearsalRecorder({ onMarkerReady }: { onMarkerReady?: (
         if(!(target instanceof HTMLElement)||performance.now()-lastScroll<2000)return;
         // Only capture scroll positions from chart containers, never text
         // or unrelated input/click payloads. These are alignment hints.
-        if(!target.querySelector("[data-bar-line]"))return;
+        const performScroll=target.matches("[data-rehearsal-perform-scroll]");
+        if(!performScroll&&!target.querySelector("[data-bar-line]"))return;
         lastScroll=performance.now();
-        const section=target.matches("[data-rehearsal-perform-scroll]")?readPerformRehearsalSection(target):undefined;
+        const section=performScroll?readPerformRehearsalSection(target):undefined;
         a.log({...chartEvent(),...section,kind:"scroll",position:Math.round(Math.max(target.scrollTop,target.scrollLeft))});
       };
       const ended=()=>{if(recorder.state!=="inactive"){a.failure="Microphone disconnected or interrupted.";stop();}};
@@ -275,7 +272,7 @@ export default function RehearsalRecorder({ onMarkerReady }: { onMarkerReady?: (
       recorder.start(5000);
       a.origin=performance.now();
       a.log(chartEvent());
-      setPhase("recording");setOpen(false);
+      setConsent(false);setPhase("recording");setOpen(false);
       void requestWake();
     } catch(e) {
       const a=active.current;
@@ -322,11 +319,17 @@ export default function RehearsalRecorder({ onMarkerReady }: { onMarkerReady?: (
         <section aria-label="Rehearsal recorder" className="mb-2 w-[min(440px,calc(100vw-1.5rem))] max-h-[65dvh] overflow-y-auto bg-white text-gray-900 shadow-2xl border border-gray-200 rounded-xl p-4 space-y-3">
           <div className="flex items-center justify-between"><h2 className="font-semibold">Rehearsal recorder</h2><button className={control} onClick={()=>{setOpen(false);setReview(null);}}>Close</button></div>
           {phase==="idle"&&<>
-            <p className="text-sm text-gray-600">Start once. Switch songs normally. Stop at the end. Recording includes room conversation; get everyone's permission. Keep Charts open and unlocked for reliable browser capture.</p>
+            <p className="text-sm text-gray-600">Charts saves the take on this device. Keep Charts open and the screen unlocked while recording.</p>
+            <fieldset className="rounded-lg border border-gray-200 px-3 pb-2">
+              <legend className="px-1 text-sm font-medium">Before you start</legend>
+              <label className="flex min-h-11 items-center gap-2 text-sm">
+                <input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/> Everyone agrees to record, including conversation (required)
+              </label>
             <label className="flex items-center gap-2 min-h-11 text-sm"><input type="checkbox" checked={logActivity} onChange={e=>setLogActivity(e.target.checked)}/> Record chart activity for later alignment</label>
             <label className="flex items-center gap-2 min-h-11 text-sm"><input type="checkbox" checked={keepAwake} onChange={e=>setKeepAwake(e.target.checked)}/> Keep screen awake (if supported)</label>
             {REHEARSAL_CLOUD_ENABLED&&<label className="flex items-center gap-2 min-h-11 text-sm"><input type="checkbox" checked={autoBackup} onChange={e=>setAutoBackup(e.target.checked)}/> Automatically back up to private S3 after Stop</label>}
-            <button className={control+" bg-red-600 text-white w-full"} onClick={()=>void start()}>● Start rehearsal</button>
+            </fieldset>
+            <button className={control+" bg-red-600 text-white w-full disabled:opacity-50"} disabled={!consent} onClick={()=>void start()}>● Start rehearsal</button>
           </>}
           {activeNow&&<div className="flex gap-2"><button className={control+" bg-red-600 text-white"} disabled={phase==="stopping"} onClick={stop}>Stop &amp; save</button><button className={control+" bg-gray-100"} disabled={phase!=="recording"} onClick={()=>void mark().then(saved=>{if(saved)setNotice("Spot marked.");})}>Mark this spot</button></div>}
           {error&&<p role="alert" className="text-sm text-red-700">{error}</p>}
