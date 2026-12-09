@@ -7,6 +7,7 @@ import { useScoreStore } from "@/store/score-store";
 import { appendChunk, appendEvent, chooseRecordingMime, elapsedLabel, listRehearsals,
   MAX_REHEARSAL_BYTES, putSession, readAudio, readEventLog, recordingExtension,
   type RehearsalEvent, type RehearsalSession } from "@/lib/rehearsal-recording";
+import RehearsalReview from "@/components/RehearsalReview";
 import { backupRehearsal, REHEARSAL_CLOUD_ENABLED } from "@/lib/rehearsal-cloud";
 
 type Phase="idle"|"starting"|"recording"|"stopping";
@@ -44,6 +45,7 @@ export default function RehearsalRecorder() {
   const auth=useSyncExternalStore(subscribe,getSnapshot,getSnapshot);
   const owner=currentOwner();
   const [open,setOpen]=useState(false);
+  const [review,setReview]=useState<RehearsalSession|null>(null);
   const [phase,setPhase]=useState<Phase>("idle");
   const [elapsed,setElapsed]=useState(0);
   const [error,setError]=useState("");
@@ -288,7 +290,8 @@ export default function RehearsalRecorder() {
     <div className="print-hide fixed bottom-16 left-3 z-[60]">
       {open&&(
         <section aria-label="Rehearsal recorder" className="mb-2 w-[min(440px,calc(100vw-1.5rem))] max-h-[65dvh] overflow-y-auto bg-white text-gray-900 shadow-2xl border border-gray-200 rounded-xl p-4 space-y-3">
-          <div className="flex items-center justify-between"><h2 className="font-semibold">Rehearsal recorder</h2><button className={control} onClick={()=>setOpen(false)}>Close</button></div>
+          <div className="flex items-center justify-between"><h2 className="font-semibold">Rehearsal recorder</h2><button className={control} onClick={()=>{setOpen(false);setReview(null);}}>Close</button></div>
+          {review&&review.owner===owner&&phase==="idle" ? <RehearsalReview key={review.id} session={review} close={()=>setReview(null)}/> : <>
           {phase==="idle"&&<>
             <p className="text-sm text-gray-600">Start once. Switch songs normally. Stop at the end. Recording includes room conversation; get everyone's permission. Keep Charts open and unlocked for reliable browser capture.</p>
             <label className="flex items-center gap-2 min-h-11 text-sm"><input type="checkbox" checked={logActivity} onChange={e=>setLogActivity(e.target.checked)}/> Record chart activity for later alignment</label>
@@ -307,8 +310,9 @@ export default function RehearsalRecorder() {
             <div className="text-xs text-gray-500">{(s.bytes/1e6).toFixed(1)} MB · {s.state==="recording"?"Unfinished":s.state} · {uploading===s.id?"Uploading…":s.cloud==="saved"?"S3 verified":s.autoBackup?"Backup pending":"Local only"}</div>
             {s.error&&<div className="text-xs text-amber-700">{s.error}</div>}
             {s.state==="recording"&&s.id!==active.current?.session.id&&<button className={control+" text-amber-700"} onClick={()=>void recover(s)}>Recover</button>}
-            {s.state!=="recording"&&s.bytes>0&&<div className="flex flex-wrap"><button className={control+" text-blue-700"} onClick={()=>void exportFile(s,false)}>Export audio</button><button className={control+" text-blue-700"} onClick={()=>void exportFile(s,true)}>Export activity log</button>{REHEARSAL_CLOUD_ENABLED && s.cloud!=="saved" && <button className={control+" text-blue-700 disabled:opacity-40"} disabled={!!uploading || phase!=="idle"} onClick={()=>void syncPending(s.owner,s.id)}>Back up now</button>}</div>}
+            {s.state!=="recording"&&s.bytes>0&&<div className="flex flex-wrap"><button className={control+" text-blue-700"} onClick={()=>setReview(s)}>Rehearsal report</button><button className={control+" text-blue-700"} onClick={()=>void exportFile(s,false)}>Export audio</button><button className={control+" text-blue-700"} onClick={()=>void exportFile(s,true)}>Export activity log</button>{REHEARSAL_CLOUD_ENABLED && s.cloud!=="saved" && <button className={control+" text-blue-700 disabled:opacity-40"} disabled={!!uploading || phase!=="idle"} onClick={()=>void syncPending(s.owner,s.id)}>Back up now</button>}</div>}
           </div>)}
+          </>}
         </section>
       )}
       <button aria-label="Rehearsal recorder" className={control+" shadow-lg "+(activeNow?"bg-red-600 text-white":"bg-gray-900 text-white")} onClick={()=>setOpen(v=>!v)}>
