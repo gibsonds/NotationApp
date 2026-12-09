@@ -26,6 +26,7 @@ import ApiKeyModal from "@/components/ApiKeyModal";
 import JoinSongbookModal from "@/components/JoinSongbookModal";
 import PerformView from "@/components/PerformView";
 import RehearsalRecorder from "@/components/RehearsalRecorder";
+import type { RehearsalMarker } from "@/lib/rehearsal-recording";
 import PersistFailureBanner from "@/components/PersistFailureBanner";
 import FeedbackModal from "@/components/FeedbackModal";
 import { CLOUD_ENABLED, getDeviceId, setDeviceId, cloudPutSong, syncSongbook, enqueueOffline } from "@/lib/song-cloud";
@@ -95,6 +96,10 @@ export default function Home() {
   const selection = useScoreStore((s) => s.selection);
   const setSelection = useScoreStore((s) => s.setSelection);
   const clipboard = useScoreStore((s) => s.clipboard);
+  const [rehearsalMarker, setRehearsalMarker] = useState<RehearsalMarker | null>(null);
+  const onRehearsalMarkerReady = useCallback((marker: RehearsalMarker | null) => {
+    setRehearsalMarker(() => marker);
+  }, []);
   const [zoom, setZoom] = useState(1.0);
   const [playing, setPlaying] = useState(false);
   const [playbackPrefs, setPlaybackPrefs] = useState<PlaybackPrefs>(() => loadPlaybackPrefs());
@@ -1733,6 +1738,7 @@ export default function Home() {
           score={score}
           onExit={() => setUIState({ performMode: false, annotationMode: false })}
           onOpenMySongs={() => setMySongsOpen(true)}
+          onMarkRehearsalSpot={rehearsalMarker}
         />
       )}
 
@@ -1837,7 +1843,7 @@ export default function Home() {
           onClick={() => setEditTraceOpen(true)}>Recording edit trace</button>
       )}
       {editTraceOpen && <EditTraceDialog onClose={() => setEditTraceOpen(false)} />}
-      <RehearsalRecorder />
+      <RehearsalRecorder onMarkerReady={onRehearsalMarkerReady} />
       <DebugOverlay />
     </div>
   );

@@ -24,10 +24,13 @@ export interface RehearsalEvent {
   chartId?: string;
   title?: string;
   bookId?: string;
+  sectionId?: string;
+  sectionLabel?: string;
   position?: number;
   hidden?: boolean;
 }
-interface AudioChunk { sessionId: string; index: number; blob: Blob }
+export type RehearsalMarker = (section?: Pick<RehearsalEvent,"sectionId"|"sectionLabel">) => Promise<boolean>;
+interface AudioChunk { sessionId: string; index: number; blob: Blob | ArrayBuffer }
 
 export const MAX_REHEARSAL_BYTES = 512 * 1024 * 1024;
 const DB = "charts-rehearsal-v1";
@@ -72,9 +75,11 @@ export async function putSession(session: RehearsalSession): Promise<void> {
   await done;
 }
 export async function appendChunk(session: RehearsalSession, index: number, blob: Blob): Promise<void> {
-  const db=await database();
+  // Safari can fail to persist Blob-backed files in IndexedDB. Persist the
+  // bytes of each small chunk; still read legacy Blob chunks from old takes.
+  const bytes=await blob.arrayBuffer(), db=await database();
   const tx=db.transaction(["sessions","chunks"],"readwrite"), done=completed(tx);
-  tx.objectStore("chunks").add({sessionId:session.id,index,blob} satisfies AudioChunk);
+  tx.objectStore("chunks").add({sessionId:session.id,index,blob:bytes} satisfies AudioChunk);
   tx.objectStore("sessions").put(session);
   await done;
 }

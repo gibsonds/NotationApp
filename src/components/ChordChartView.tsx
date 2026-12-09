@@ -243,7 +243,7 @@ function SectionBlock({
   );
 
   return (
-    <section className={sectionClass}>
+    <section className={sectionClass} data-rehearsal-section={performMode ? section.id : undefined}>
       {labelPosition === "above" && header}
       {labelPosition === "left" && header}
       <div
