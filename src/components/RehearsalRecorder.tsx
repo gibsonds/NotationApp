@@ -7,6 +7,7 @@ import { useScoreStore } from "@/store/score-store";
 import { appendChunk, appendEvent, chooseRecordingMime, elapsedLabel, listRehearsals,
   MAX_REHEARSAL_BYTES, putSession, readAudio, readEventLog, recordingExtension,
   type RehearsalEvent, type RehearsalMarker, type RehearsalSession } from "@/lib/rehearsal-recording";
+import {readPerformRehearsalSection} from "@/lib/rehearsal-chart-jump";
 import RehearsalReview from "@/components/RehearsalReview";
 import { backupRehearsal, REHEARSAL_CLOUD_ENABLED } from "@/lib/rehearsal-cloud";
 
@@ -234,7 +235,9 @@ export default function RehearsalRecorder({ onMarkerReady }: { onMarkerReady?: (
         // Only capture scroll positions from chart containers, never text
         // or unrelated input/click payloads. These are alignment hints.
         if(!target.querySelector("[data-bar-line]"))return;
-        lastScroll=performance.now();a.log({kind:"scroll",chartId:useScoreStore.getState().uiState.currentSongId??undefined,position:Math.round(Math.max(target.scrollTop,target.scrollLeft))});
+        lastScroll=performance.now();
+        const section=target.matches("[data-rehearsal-perform-scroll]")?readPerformRehearsalSection(target):undefined;
+        a.log({...chartEvent(),...section,kind:"scroll",position:Math.round(Math.max(target.scrollTop,target.scrollLeft))});
       };
       const ended=()=>{if(recorder.state!=="inactive"){a.failure="Microphone disconnected or interrupted.";stop();}};
       document.addEventListener("visibilitychange",visibility);

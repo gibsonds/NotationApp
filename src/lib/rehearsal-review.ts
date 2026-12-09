@@ -2,7 +2,7 @@ import type { RehearsalEvent } from "./rehearsal-recording";
 
 export type ReviewSpan = { startMs: number; endMs: number; title: string; chartId?: string; bookId?: string; setlist?: boolean };
 export type ReviewNote = { atMs: number; category: "Change" | "Work on" | "App feedback"; text: string };
-type RecordedEvent = Pick<RehearsalEvent,"seq"|"kind"|"elapsedMs"|"chartId"|"title"|"bookId"|"sectionLabel">;
+type RecordedEvent = Pick<RehearsalEvent,"seq"|"kind"|"elapsedMs"|"chartId"|"title"|"bookId"|"sectionId"|"sectionLabel">;
 
 // Navigation establishes what was visible, not what was actually played.
 // Prefer the second event when the store updates the chart and ID in sequence.
@@ -35,6 +35,18 @@ export function rehearsalTimeline(events: RecordedEvent[], durationMs: number) {
   }
   return {spans,songs:[...songs.values()],markers:sorted.filter(e=>e.kind==="marker")};
 }
+// Section cues are navigation evidence, never timing derived from the audio.
+export function rehearsalSectionAt(events: RecordedEvent[], span: ReviewSpan, atMs: number) {
+  if(!span.chartId || !Number.isFinite(atMs) || atMs<span.startMs || atMs>=span.endMs)return undefined;
+  const linked=events.filter(e=>e.chartId===span.chartId && e.bookId===span.bookId && e.sectionId &&
+    e.elapsedMs>=span.startMs && e.elapsedMs<span.endMs);
+  const marker=linked.filter(e=>e.kind==="marker" && Math.abs(e.elapsedMs-atMs)<=1200)
+    .sort((a,b)=>Math.abs(a.elapsedMs-atMs)-Math.abs(b.elapsedMs-atMs))[0];
+  if(marker)return marker;
+  return linked.filter(e=>e.kind==="scroll" && e.elapsedMs<=atMs)
+    .sort((a,b)=>b.elapsedMs-a.elapsedMs||b.seq-a.seq)[0];
+}
+
 export function reviewTime(ms:number) {
   const seconds=Math.floor(Math.max(0,ms)/1000);
   return Math.floor(seconds/60)+":"+String(seconds%60).padStart(2,"0");

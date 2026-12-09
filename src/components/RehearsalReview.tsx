@@ -4,7 +4,7 @@ import {readAudio,readEventLog,type RehearsalEvent,type RehearsalSession} from "
 import RehearsalWaveform from "@/components/RehearsalWaveform";
 import RehearsalHistory from "@/components/RehearsalHistory";
 import {requestRehearsalChartJump} from "@/lib/rehearsal-chart-jump";
-import {estimatePulse,MAX_TEMPO_SECONDS,rehearsalTimeline,reviewTime,type ReviewNote} from "@/lib/rehearsal-review";
+import {estimatePulse,MAX_TEMPO_SECONDS,rehearsalSectionAt,rehearsalTimeline,reviewTime,type ReviewNote} from "@/lib/rehearsal-review";
 
 const action="min-h-11 rounded-md px-2 text-sm font-medium text-blue-700 focus-visible:ring-2 focus-visible:ring-blue-500";
 const categories: ReviewNote["category"][]=["Change","Work on","App feedback"];
@@ -58,8 +58,7 @@ export default function RehearsalReview({session,initialMs,close,onOpen,onJump}:
   const historySong=timeline.songs[historyIndex]?.spans[0];
   const timeMs=Math.round(time*1000);
   const activeChart=timeline.spans.find(s=>!s.setlist&&timeMs>=s.startMs&&timeMs<s.endMs);
-  const marker=activeChart&&timeline.markers.find(e=>e.chartId===activeChart.chartId &&
-    e.bookId===activeChart.bookId && Math.abs(e.elapsedMs-timeMs)<=1200);
+  const cue=activeChart?rehearsalSectionAt(events,activeChart,timeMs):undefined;
   const updateDuration=(el:HTMLAudioElement)=>{
     if(Number.isFinite(el.duration))setDuration(el.duration);
     if(!positioned.current&&el.readyState>0){
@@ -112,14 +111,14 @@ export default function RehearsalReview({session,initialMs,close,onOpen,onJump}:
     }catch{if(generation===loadId.current)setProblem("The audio couldn’t be decoded for tempo. Playback may still work.");}
     finally{if(generation===loadId.current)setBusy(false);}
   };
-  const jump=async(addAnnotation:boolean)=>{
+  const jump=(addAnnotation:boolean)=>{
     if(!activeChart?.chartId)return;
-    const at=audio.current?Math.round(audio.current.currentTime*1000):timeMs;
+    const at=timeMs;
     audio.current?.pause();
-    const ok=await requestRehearsalChartJump({chartId:activeChart.chartId,bookId:activeChart.bookId,
-      sectionId:marker?.sectionId,sectionLabel:marker?.sectionLabel,elapsedMs:at,addAnnotation});
-    if(ok)onJump(at);
-    else setProblem("This chart couldn’t be opened. Check that it’s still in your current songbook.");
+    const result=requestRehearsalChartJump({chartId:activeChart.chartId,bookId:activeChart.bookId,
+      sectionId:cue?.sectionId,sectionLabel:cue?.sectionLabel,elapsedMs:at,sessionId:session.id,owner:session.owner,addAnnotation});
+    if(result.ok)onJump(at);
+    else setProblem(result.message);
   };
   return <dialog ref={page} aria-labelledby="rehearsal-report-title"
     onCancel={e=>{e.preventDefault();close();}}
@@ -145,9 +144,9 @@ export default function RehearsalReview({session,initialMs,close,onOpen,onJump}:
           onTimeUpdate={e=>{setTime(e.currentTarget.currentTime);if(boundary.current!==null&&e.currentTarget.currentTime>=boundary.current){e.currentTarget.pause();boundary.current=null;}}}
           onError={()=>setProblem("This recording couldn’t be played in this browser.")}/>}
         <div className="flex flex-wrap items-center gap-x-2 border-t border-slate-100 pt-2">
-          <p className="mr-auto text-sm text-slate-600">{activeChart ? <><span className="font-medium text-slate-950">{activeChart.title}</span>{marker?.sectionLabel?" · "+marker.sectionLabel:" · chart open at playhead"}</> : "No song chart logged at the playhead"}</p>
-          <button className={action+" disabled:opacity-40"} disabled={!activeChart?.chartId} onClick={()=>void jump(false)}>Jump to chart</button>
-          <button className={action+" disabled:opacity-40"} disabled={!activeChart?.chartId} onClick={()=>void jump(true)}>Add chart annotation</button>
+          <p className="mr-auto text-sm text-slate-600">{activeChart ? <><span className="font-medium text-slate-950">{activeChart.title}</span>{cue?.sectionLabel?" · "+cue.sectionLabel:" · chart open at playhead"}</> : "No song chart logged at the playhead"}</p>
+          <button className={action+" disabled:opacity-40"} disabled={!activeChart?.chartId} onClick={()=>jump(false)}>Jump to chart</button>
+          <button className={action+" disabled:opacity-40"} disabled={!activeChart?.chartId} onClick={()=>jump(true)}>Add chart annotation</button>
         </div>
         <p className="text-xs text-slate-500">Chart jumps use recorded navigation. A section is shown only when known; the audio itself isn’t aligned to individual bars.</p>
       </section>
