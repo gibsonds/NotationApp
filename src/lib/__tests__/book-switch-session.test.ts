@@ -80,3 +80,24 @@ it("rejects a late old-book network response before it can update state", async 
   await Promise.resolve();await Promise.resolve();
   client.setActiveSongbook("b",true,{reopenMySongs:true});finish(Response.json([{id:"old-song"}]));await rejected;
 });
+
+
+it("preserves the current book and takes no navigation side effect while a recorder vetoes switching", async () => {
+  const client = await auth();
+  const intent = await import("../songbook-browser-intent");
+  await client.initAuth();
+  const stopSwitch = (event: Event) => event.preventDefault();
+  window.addEventListener(client.BeforeSongbookSwitchEvent, stopSwitch);
+  try {
+    expect(() => client.setActiveSongbook("b", true, { reopenMySongs: true })).toThrow(/Stop and save/);
+    expect(client.getActiveSongbookId()).toBe("a");
+    expect(localStorage.getItem("notation-app-active-songbook")).toBe("a");
+    expect(client.getSnapshot().verifiedAccount?.sub).toBe("alice");
+    expect(intent.takeSongBrowserIntent()).toBeNull();
+    expect(window.location.reload).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener(client.BeforeSongbookSwitchEvent, stopSwitch);
+  }
+  client.setActiveSongbook("b", true, { reopenMySongs: true });
+  expect(window.location.reload).toHaveBeenCalledOnce();
+});
