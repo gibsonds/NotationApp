@@ -332,15 +332,18 @@ export async function putSongB(
     savedAt?: number;
     folder?: string | null;
     expectedVersion?: string;
+    atomicCompare?: boolean;
   }
 ): Promise<SongDTOB> {
   const now = Date.now();
   const pk = bookPk(songbookId);
 
+  if (body.atomicCompare && !body.expectedVersion) throw new RequestError(400, "A current chart version is required.");
   const currentResp = await ddb.send(
-    new GetCommand({ TableName: TABLE, Key: { pk, sk: songSk(id) } })
+    new GetCommand({ TableName: TABLE, Key: { pk, sk: songSk(id) }, ...(body.atomicCompare && { ConsistentRead: true }) })
   );
   const current = currentResp.Item;
+  if (!current && body.atomicCompare) throw new RequestError(404, "Chart not found.");
   if (!current) await consumeLimit(pk, "QUOTA#songs", 2000);
 
   // Optimistic concurrency (same contract as legacy): a mismatched
@@ -348,7 +351,7 @@ export async function putSongB(
   if (
     body.expectedVersion !== undefined &&
     current &&
-    typeof current.version === "string" &&
+    (body.atomicCompare || typeof current.version === "string") &&
     current.version !== body.expectedVersion
   ) {
     throw new VersionConflictErrorB(itemToDto(current));
@@ -357,6 +360,8 @@ export async function putSongB(
   // Archive the prior state as a version row, rate-limited, with tiered
   // eviction (auto-only pruning; named + daily sticky).
   let didVersion = false;
+  let pendingArchive: Item | undefined;
+  let pruneAfterCommit: Item[] = [];
   if (current) {
     const lastVersionedAt = (current.lastVersionedAt as number | undefined) ?? 0;
     if (now - lastVersionedAt > VERSION_INTERVAL_MS) {
@@ -379,12 +384,15 @@ export async function putSongB(
         entity: "Version",
         kind,
       };
-      await ddb.send(new PutCommand({ TableName: TABLE, Item: versionItem }));
+      if (body.atomicCompare) pendingArchive = versionItem;
+      else await ddb.send(new PutCommand({ TableName: TABLE, Item: versionItem }));
       didVersion = true;
 
       const all: Item[] = [...existing, versionItem];
       if (all.length > MAX_VERSIONS_PER_SONG) {
-        for (const victim of pickEvictionVictims(all, all.length - MAX_VERSIONS_PER_SONG)) {
+        const victims = pickEvictionVictims(all, all.length - MAX_VERSIONS_PER_SONG);
+        if (body.atomicCompare) pruneAfterCommit = victims;
+        else for (const victim of victims) {
           await ddb.send(
             new DeleteCommand({
               TableName: TABLE,
@@ -412,7 +420,40 @@ export async function putSongB(
       : ((current?.lastVersionedAt as number | undefined) ?? 0),
   };
   if (body.folder && body.folder.trim()) item.folder = body.folder.trim();
-  await ddb.send(new PutCommand({ TableName: TABLE, Item: item }));
+  if (body.atomicCompare) {
+    try {
+      await ddb.send(new TransactWriteCommand({ TransactItems: [
+        { ConditionCheck: {
+          TableName: TABLE,
+          Key: { pk: userPk(savedBy), sk: `MEMBER#${songbookId}` },
+          ConditionExpression: "#role IN (:owner, :editor)",
+          ExpressionAttributeNames: { "#role": "role" },
+          ExpressionAttributeValues: { ":owner": "owner", ":editor": "editor" },
+        } },
+        { Put: {
+          TableName: TABLE, Item: item,
+          ConditionExpression: "#version = :expected AND entity = :song",
+          ExpressionAttributeNames: { "#version": "version" },
+          ExpressionAttributeValues: { ":expected": body.expectedVersion, ":song": "Song" },
+        } },
+        ...(pendingArchive ? [{ Put: { TableName: TABLE, Item: pendingArchive } }] : []),
+      ] }));
+    } catch (err) {
+      if ((err as Error).name !== "TransactionCanceledException") throw err;
+      const role = await getRole(savedBy, songbookId);
+      if (role !== "owner" && role !== "editor") throw new RequestError(403, "Editing access has changed.");
+      const latest = await ddb.send(new GetCommand({ TableName: TABLE, Key: { pk, sk: songSk(id) }, ConsistentRead: true }));
+      if (!latest.Item) throw new RequestError(404, "Chart not found.");
+      throw new VersionConflictErrorB(itemToDto(latest.Item));
+    }
+    // History cleanup is ancillary. A failed prune must not tell the UI an
+    // already-committed draft failed, or prompt an unsafe blind retry.
+    await Promise.allSettled(pruneAfterCommit.map(victim => ddb.send(
+      new DeleteCommand({ TableName: TABLE, Key: { pk: victim.pk, sk: victim.sk } })
+    )));
+  } else {
+    await ddb.send(new PutCommand({ TableName: TABLE, Item: item }));
+  }
   return itemToDto(item);
 }
 

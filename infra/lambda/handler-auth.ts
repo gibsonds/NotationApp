@@ -224,7 +224,14 @@ export const handler = async (
       case "PUT /songbooks/{id}/songs/{songId}": {
         const songbookId = need(p.id);
         await requireRole(user.sub, songbookId, "editor");
+        // Reserved action suffix is deliberately not a valid song identifier.
+        // An older backend or rollback rejects it instead of treating a
+        // reviewed draft as an ordinary upsert.
+        const action = "!apply-ai-draft-v1";
+        const atomicCompare = !!p.songId?.endsWith(action);
+        const songId = need(atomicCompare ? p.songId!.slice(0, -action.length) : p.songId);
         const b = parseBody(event);
+        if (atomicCompare && b.expectedSubject !== user.sub) throw new RequestError(403, "The signed-in account has changed.");
         if (!b.title || typeof b.title !== "string") {
           return json(400, { error: "title required" });
         }
@@ -236,11 +243,12 @@ export const handler = async (
         }
         return json(
           200,
-          await putSongB(songbookId, need(p.songId), user.sub, {
+          await putSongB(songbookId, songId, user.sub, {
             title: b.title,
             score: b.score as Record<string, unknown>,
             savedAt: typeof b.savedAt === "number" ? b.savedAt : undefined,
             folder: (b.folder as string | null | undefined) ?? null,
+            atomicCompare,
             expectedVersion:
               typeof b.expectedVersion === "string" ? b.expectedVersion : undefined,
           })

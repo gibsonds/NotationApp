@@ -34,6 +34,7 @@ interface MenuBarProps {
   onSendFeedback?: () => void;
   onApiKeys?: () => void;
   onEditTrace?: () => void;
+  onAiExchange?: () => void;
 }
 
 type MenuItem = {
@@ -128,7 +129,7 @@ function MenuDropdown({ label, items, isOpen, onToggle, onClose, onItemClick }: 
 export default function MenuBar({
   zoom, onZoomChange, onPrint, onOpenAutosave, onForcePushCloud,
   onExportAllSongs, onImportSongbook, onResetAndPullFromCloud,
-  onPasteLyrics, onMySongs, onApiKeys, onEditTrace,
+  onPasteLyrics, onMySongs, onApiKeys, onEditTrace, onAiExchange,
   onToggleSidebar, sidebarOpen, onSendFeedback,
 }: MenuBarProps) {
   const {
@@ -484,6 +485,7 @@ export default function MenuBar({
   ];
 
   const toolsMenu: MenuItem[] = [
+    ...(onAiExchange ? [{ label: "AI Drafts…", action: onAiExchange, enabled: Boolean(currentSongId && score?.sections?.length) }] : []),
     ...(onEditTrace ? [{ label: "Editing diagnostics…", action: onEditTrace }] : []),
     { label: "User Guide", action: () => { if (typeof window !== "undefined") window.open(DOCS_HREF, "_blank"); } },
   ];
