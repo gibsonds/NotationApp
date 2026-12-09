@@ -280,6 +280,7 @@ export default function PaginatedPerformChart({
       out.push(
         <PerformSectionGroup
           key={key}
+          sectionId={runSectionId}
           section={runHeaderSection /* may be null = continuation */}
           continuation={!runStartedWithHeader}
           continuationLabel={
@@ -579,6 +580,7 @@ function shiftRanges(
  *  section after a column break) prefixed with a faint continuation label
  *  so the user keeps context. */
 function PerformSectionGroup({
+  sectionId,
   section,
   continuation,
   continuationLabel,
@@ -587,6 +589,7 @@ function PerformSectionGroup({
   riffsByLine,
   onOpenRiff,
 }: {
+  sectionId: string;
   section: ChordChartSection | null;
   continuation: boolean;
   continuationLabel?: string;
@@ -596,7 +599,7 @@ function PerformSectionGroup({
   onOpenRiff?: (riff: Riff) => void;
 }) {
   return (
-    <section className="mb-3">
+    <section className="mb-3" data-rehearsal-section={sectionId}>
       {!continuation && section && <PerformSectionHeader section={section} />}
       {continuation && continuationLabel && (
         <div className="text-pink-300/60 italic text-xs mb-1">

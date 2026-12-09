@@ -1,0 +1,72 @@
+import { expect, test } from "@playwright/test";
+
+test("mark a chart section with one tap in Perform and retrieve it from the saved take", async ({ page }) => {
+  await page.addInitScript(() => {
+    // Deterministic audio source on Mac and CI WebKit without opening a device.
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: async () => ({ getTracks: () => [] }) },
+    });
+    class TestRecorder {
+      static isTypeSupported() { return true; }
+      mimeType = "audio/mp4";
+      audioBitsPerSecond = 160000;
+      state = "inactive";
+      ondataavailable?: (event: { data: Blob }) => void;
+      onstop?: () => void;
+      start() { this.state = "recording"; }
+      stop() {
+        this.state = "inactive";
+        this.ondataavailable?.({ data: new Blob(["fake audio"], { type: this.mimeType }) });
+        this.onstop?.();
+      }
+    }
+    Object.defineProperty(window, "MediaRecorder", { configurable: true, value: TestRecorder });
+  });
+  await page.goto("/");
+  await page.evaluate(() => {
+    const score = {
+      id: "rehearsal-marker-demo", title: "Rehearsal marker test", composer: "", measures: 4,
+      staves: [], sections: [{ id: "verse-id", label: "Verse 1", lines: [{ chords: "Am", lyrics: "Play this part" }] }],
+    };
+    const prior = JSON.parse(localStorage.getItem("notation-app-store") ?? '{"state":{},"version":9}');
+    prior.state.score = score;
+    prior.state.history = [score];
+    prior.state.historyIndex = 0;
+    prior.state.uiState = { ...prior.state.uiState, performMode: true, currentSongId: "take-chart" };
+    localStorage.setItem("notation-app-store", JSON.stringify(prior));
+  });
+  await page.reload();
+  const perform = page.locator(".fixed.inset-0.z-50").filter({ has: page.getByRole("button", { name: "Edit (exit perform mode)" }) });
+  const marker = perform.getByRole("button", { name: "Mark this spot" });
+  await expect(perform.getByText("Play this part", { exact: true })).toBeVisible();
+  await expect(marker).toHaveCount(0);
+  await page.getByRole("button", { name: "Rehearsal recorder" }).click();
+  await page.getByRole("checkbox", { name: /Record chart activity/ }).uncheck();
+  const wakeLock = page.getByRole("checkbox", { name: /Keep screen awake/ });
+  await wakeLock.uncheck();
+  page.once("dialog", dialog => dialog.accept());
+  await page.getByRole("button", { name: /Start rehearsal/ }).click();
+  await expect(marker).toBeVisible();
+  await marker.click();
+  await expect(perform.getByRole("status").filter({ hasText: "Spot marked" })).toBeVisible();
+  await expect(perform.getByText("Play this part", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Rehearsal recorder" }).click();
+  await page.getByRole("button", { name: "Stop & save" }).click();
+  await expect(page.getByRole("button", { name: "Export activity log" })).toBeVisible();
+  await expect(marker).toHaveCount(0);
+  const events = await page.evaluate(() => new Promise<Array<Record<string, unknown>>>((resolve, reject) => {
+    const db = indexedDB.open("charts-rehearsal-v1");
+    db.onerror = () => reject(db.error);
+    db.onsuccess = () => {
+      const rows = db.result.transaction("events").objectStore("events").getAll();
+      rows.onsuccess = () => { db.result.close(); resolve(rows.result); };
+      rows.onerror = () => reject(rows.error);
+    };
+  }));
+  expect(events.map(event => event.kind)).toEqual(["marker", "stop"]);
+  expect(events[0]).toMatchObject({
+    chartId: "take-chart", title: "Rehearsal marker test", sectionId: "verse-id", sectionLabel: "Verse 1",
+    elapsedMs: expect.any(Number),
+  });
+});

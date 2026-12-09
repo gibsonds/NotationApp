@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AUTH_ENABLED, BeforeSongbookSwitchEvent, getSnapshot, subscribe } from "@/lib/auth";
 import { songbookScopeIsCurrent } from "@/lib/songbook-storage";
 import { useScoreStore } from "@/store/score-store";
 import { appendChunk, appendEvent, chooseRecordingMime, elapsedLabel, listRehearsals,
   MAX_REHEARSAL_BYTES, putSession, readAudio, readEventLog, recordingExtension,
-  type RehearsalEvent, type RehearsalSession } from "@/lib/rehearsal-recording";
+  type RehearsalEvent, type RehearsalMarker, type RehearsalSession } from "@/lib/rehearsal-recording";
 import RehearsalReview from "@/components/RehearsalReview";
 import { backupRehearsal, REHEARSAL_CLOUD_ENABLED } from "@/lib/rehearsal-cloud";
 
@@ -15,7 +15,7 @@ type EventData=Omit<RehearsalEvent,"sessionId"|"seq"|"elapsedMs"|"wallTime">;
 interface Active {
   session:RehearsalSession; recorder:MediaRecorder; stream:MediaStream;
   origin:number; queue:Promise<void>; seq:number; failure:string;
-  cleanup:()=>void; log:(event:EventData)=>void;
+  cleanup:()=>void; log:(event:EventData)=>Promise<boolean>;
 }
 const control="min-h-11 rounded-lg px-3 text-sm font-medium focus-visible:ring-2 focus-visible:ring-blue-500";
 function currentOwner():string|null {
@@ -41,7 +41,7 @@ function filename(s:RehearsalSession) {
   return "Rehearsal-"+new Date(s.startedAt).toISOString().replace(/[:.]/g,"-");
 }
 
-export default function RehearsalRecorder() {
+export default function RehearsalRecorder({ onMarkerReady }: { onMarkerReady?: (marker: RehearsalMarker | null) => void }) {
   const auth=useSyncExternalStore(subscribe,getSnapshot,getSnapshot);
   const owner=currentOwner();
   const [open,setOpen]=useState(false);
@@ -56,6 +56,15 @@ export default function RehearsalRecorder() {
   const [logActivity,setLogActivity]=useState(true);
   const [keepAwake,setKeepAwake]=useState(true);
   const active=useRef<Active|null>(null);
+  const mark = useCallback<RehearsalMarker>(async section => {
+    const a=active.current;
+    if (!a || a.recorder.state!=="recording" || a.session.owner!==currentOwner()) return false;
+    return a.log({...chartEvent(),...section,kind:"marker"});
+  },[]);
+  useEffect(()=>{
+    onMarkerReady?.(phase==="recording" ? mark : null);
+    return ()=>onMarkerReady?.(null);
+  },[mark,onMarkerReady,phase]);
   const starting=useRef(false);
   const mounted=useRef(true);
   const uploadingRef=useRef(false);
@@ -172,18 +181,25 @@ export default function RehearsalRecorder() {
       await putSession(session);created=session;
       if(!mounted.current || currentOwner()!==account) throw new Error("Account changed; recording cancelled.");
       const a:Active={session,recorder,stream,origin:performance.now(),queue:Promise.resolve(),seq:0,failure:"",
-        cleanup:()=>{},log:()=>{}};
+        cleanup:()=>{},log:async()=>false};
       active.current=a;
       let logFailed=false, lastScroll=-Infinity;
       const fail=(message:string)=>{a.failure=message;if(mounted.current)setError(message);stop();};
       a.log=(event)=>{
-        if(!logActivity && event.kind!=="stop") return;
-        if(logFailed) return;
+        // A tap explicitly asks to save a marker, even when passive activity is off.
+        if (!logActivity && event.kind!=="stop" && event.kind!=="marker") return Promise.resolve(false);
         const row:RehearsalEvent={...event,sessionId:session.id,seq:a.seq++,elapsedMs:Math.round(performance.now()-a.origin),wallTime:Date.now()};
-        a.queue=a.queue.then(()=>appendEvent(row)).catch(e=>{
+        const saved=a.queue.then(async()=>{
+          if (logFailed && event.kind!=="marker") return false;
+          await appendEvent(row);
+          return true;
+        }).catch(e=>{
           logFailed=true;
           if(mounted.current)setError("Activity log incomplete: "+errorText(e)+". Audio capture continues.");
+          return false;
         });
+        a.queue=saved.then(()=>{});
+        return saved;
       };
       recorder.ondataavailable=(event)=>{
         if(!event.data.size)return;
@@ -299,7 +315,7 @@ export default function RehearsalRecorder() {
             {REHEARSAL_CLOUD_ENABLED&&<label className="flex items-center gap-2 min-h-11 text-sm"><input type="checkbox" checked={autoBackup} onChange={e=>setAutoBackup(e.target.checked)}/> Automatically back up to private S3 after Stop</label>}
             <button className={control+" bg-red-600 text-white w-full"} onClick={()=>void start()}>● Start rehearsal</button>
           </>}
-          {activeNow&&<div className="flex gap-2"><button className={control+" bg-red-600 text-white"} disabled={phase==="stopping"} onClick={stop}>Stop &amp; save</button><button className={control+" bg-gray-100"} onClick={()=>active.current?.log({kind:"marker"})}>Mark moment</button></div>}
+          {activeNow&&<div className="flex gap-2"><button className={control+" bg-red-600 text-white"} disabled={phase==="stopping"} onClick={stop}>Stop &amp; save</button><button className={control+" bg-gray-100"} disabled={phase!=="recording"} onClick={()=>void mark().then(saved=>{if(saved)setNotice("Spot marked.");})}>Mark this spot</button></div>}
           {error&&<p role="alert" className="text-sm text-red-700">{error}</p>}
           {notice&&<p role="status" className="text-sm text-gray-600">{notice}</p>}
           <div className="border-t border-gray-200 pt-2 flex items-center justify-between"><h3 className="text-sm font-medium">Recordings on this device</h3>

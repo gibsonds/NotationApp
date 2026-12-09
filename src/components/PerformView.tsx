@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { songbookScopeIsCurrent, songbookStorageKey } from "@/lib/songbook-storage";
 import { readPerformSetlist } from "@/lib/perform-setlist";
+import type { RehearsalMarker } from "@/lib/rehearsal-recording";
+import PerformRehearsalMarker from "@/components/PerformRehearsalMarker";
 import type { Score } from "@/lib/schema";
 import ChordChartView from "@/components/ChordChartView";
 import PaginatedPerformChart from "@/components/PaginatedPerformChart";
@@ -69,6 +71,7 @@ interface PerformViewProps {
   score: Score;
   onExit: () => void;
   onOpenMySongs?: () => void;
+  onMarkRehearsalSpot?: RehearsalMarker | null;
 }
 
 /**
@@ -77,7 +80,7 @@ interface PerformViewProps {
  * size, leading, and kerning live (persisted globally to localStorage).
  * Esc or the Done button returns to edit mode.
  */
-export default function PerformView({ score, onExit, onOpenMySongs }: PerformViewProps) {
+export default function PerformView({ score, onExit, onOpenMySongs, onMarkRehearsalSpot }: PerformViewProps) {
   const [prefs, setPrefs] = useState<PerformPrefs>(loadPrefs);
   const setScore = useScoreStore(s => s.setScore);
   const setUIState = useScoreStore(s => s.setUIState);
@@ -678,6 +681,34 @@ export default function PerformView({ score, onExit, onOpenMySongs }: PerformVie
         )}
         </div>
       )}
+
+      {onMarkRehearsalSpot && <PerformRehearsalMarker onMark={() => {
+        // In bar-tracked single-column mode use the current musical section.
+        // Otherwise use the section near the reading position as a hint.
+        const container = prefs.columns === 2 ? horizScrollRef.current : scrollRef.current;
+        const bar = prefs.columns === 1 && autoScroll && activeBarIdx !== null ? barInventory[activeBarIdx] : null;
+        let sectionId = bar?.sectionId;
+        if (!overview && !sectionId && container) {
+          const frame = container.getBoundingClientRect();
+          const x = frame.left + frame.width / 4;
+          const y = frame.top + frame.height / 3;
+          let nearest = Infinity;
+          for (const node of container.querySelectorAll<HTMLElement>("[data-rehearsal-section]")) {
+            const box = node.getBoundingClientRect();
+            if (box.bottom <= frame.top || box.top >= frame.bottom ||
+                box.right <= frame.left || box.left >= frame.right) continue;
+            const vertical = Math.max(box.top - y, y - box.bottom, 0);
+            const horizontal = Math.max(box.left - x, x - box.right, 0);
+            const distance = vertical + 2 * horizontal;
+            if (distance < nearest) {
+              nearest = distance;
+              sectionId = node.dataset.rehearsalSection;
+            }
+          }
+        }
+        const section = !overview && score.sections.find(s => s.id === sectionId);
+        return onMarkRehearsalSpot(section ? {sectionId: section.id, sectionLabel: section.label} : undefined);
+      }} />}
 
       {/* Riff peek card. Mounted once for BOTH column layouts — it's
           position:fixed, so it neither reflows the chart nor cares where in

@@ -24,9 +24,12 @@ export interface RehearsalEvent {
   chartId?: string;
   title?: string;
   bookId?: string;
+  sectionId?: string;
+  sectionLabel?: string;
   position?: number;
   hidden?: boolean;
 }
+export type RehearsalMarker = (section?: Pick<RehearsalEvent,"sectionId"|"sectionLabel">) => Promise<boolean>;
 interface AudioChunk { sessionId: string; index: number; blob: Blob }
 
 export const MAX_REHEARSAL_BYTES = 512 * 1024 * 1024;
