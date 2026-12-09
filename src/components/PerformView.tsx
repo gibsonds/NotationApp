@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { songbookScopeIsCurrent, songbookStorageKey } from "@/lib/songbook-storage";
+import { readPerformSetlist } from "@/lib/perform-setlist";
 import type { Score } from "@/lib/schema";
 import ChordChartView from "@/components/ChordChartView";
 import PaginatedPerformChart from "@/components/PaginatedPerformChart";
@@ -192,6 +194,55 @@ export default function PerformView({ score, onExit, onOpenMySongs }: PerformVie
     setUIState({ currentSongId: entry.id });
     scrollRef.current?.scrollTo({ top: 0 });
     setPickerOpen(false);
+  };
+
+  const [setSource, setSetSource] = useState<{ score: Score; id: string | null | undefined } | null>(null);
+  const [setPosition, setSetPosition] = useState(-1);
+  const [setJumpOpen, setSetJumpOpen] = useState(false);
+  const [displayOpen, setDisplayOpen] = useState(false);
+  const jumpButton = useRef<HTMLButtonElement>(null);
+  const source = setSource?.score ?? score;
+  const choiceKey = songbookStorageKey(`notation-app-perform-set-links:${source.id}`);
+  const [linkChoices, setLinkChoices] = useState<{ key: string; values: Record<string, string> } | null>(null);
+  const [linking, setLinking] = useState<number | null>(null);
+  const choices = useMemo<Record<string, string>>(() => {
+    if (linkChoices?.key === choiceKey) return linkChoices.values;
+    try { return JSON.parse(localStorage.getItem(choiceKey) ?? "{}") ?? {}; }
+    catch { return {}; }
+  }, [linkChoices, choiceKey]);
+  const chooseChart = (title: string, songId: string) => {
+    if (!songbookScopeIsCurrent()) return;
+    const values = { ...choices, [title]: songId };
+    setLinkChoices({ key: choiceKey, values });
+    try { localStorage.setItem(choiceKey, JSON.stringify(values)); } catch { /* keep session choice */ }
+    setLinking(null);
+  };
+  const setGroups = useMemo(() => readPerformSetlist(source, songs, choices), [source, songs, choices]);
+  const inSetSong = !!setSource && setPosition >= 0;
+  const overview = !!setGroups && !inSetSong;
+  const setRows = setGroups?.flatMap(group => group.rows) ?? [];
+  const nextIndex = setRows.findIndex((row, idx) => idx > setPosition && row.song);
+  const skippedCount = nextIndex > setPosition ? nextIndex - setPosition - 1 : setRows.length - setPosition - 1;
+  const loadSetSong = (index: number) => {
+    const entry = setRows[index]?.song;
+    if (!entry) return;
+    if (!setSource) setSetSource({ score, id: currentSongId });
+    setSetPosition(index);
+    setScore(entry.score);
+    setUIState({ currentSongId: entry.id });
+    setSetJumpOpen(false);
+    setAutoScroll(false);
+    scrollRef.current?.scrollTo({ top: 0 });
+    horizScrollRef.current?.scrollTo({ left: 0 });
+  };
+  const returnToSet = () => {
+    if (!setSource) return;
+    setAutoScroll(false);
+    setSetJumpOpen(false);
+    setSetPosition(-1);
+    setScore(setSource.score);
+    setUIState({ currentSongId: setSource.id ?? null });
+    setSetSource(null);
   };
 
   useEffect(() => savePrefs(prefs), [prefs]);
@@ -460,13 +511,18 @@ export default function PerformView({ score, onExit, onOpenMySongs }: PerformVie
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (pickerOpen) setPickerOpen(false);
+        if (setJumpOpen) {
+          setSetJumpOpen(false);
+          jumpButton.current?.focus();
+        } else if (linking !== null) setLinking(null);
+        else if (displayOpen) setDisplayOpen(false);
+        else if (pickerOpen) setPickerOpen(false);
         else onExit();
       }
     };
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [onExit, pickerOpen]);
+  }, [onExit, pickerOpen, setJumpOpen, displayOpen, linking]);
 
   // Page-snap navigation. In 1-col we vertically scroll the outer container
   // by one viewport. In 2-col we horizontally scroll the PaginatedPerform-
@@ -519,6 +575,53 @@ export default function PerformView({ score, onExit, onOpenMySongs }: PerformVie
   const btn =
     "w-11 h-11 flex items-center justify-center text-base font-semibold rounded-lg bg-gray-900/80 text-gray-100 hover:bg-gray-800 active:bg-gray-700 backdrop-blur-sm shadow border border-white/10";
 
+  const setList = (mini = false) => {
+    let index = 0;
+    return setGroups?.map((group, groupIndex) => (
+      <section key={groupIndex} className="mb-4" aria-label={group.name}>
+        <h2 className={mini ? "font-semibold text-sm text-gray-300 px-3 py-2" : "font-bold text-xl mb-2"}>
+          {group.name}{group.cue && <span className="ml-3 font-normal text-sm text-gray-300">{group.cue}</span>}
+        </h2>
+        <ol className="rounded-xl border border-white/10 divide-y divide-white/10 overflow-hidden">
+          {group.rows.map((row, rowIndex) => {
+            const position = index++;
+            const content = <>
+              <span className="text-gray-400 tabular-nums">{rowIndex + 1}.</span>
+              <span className="flex-1 min-w-0">{row.title}</span>
+              {row.cue && <span className="text-gray-300 text-sm">{row.cue}</span>}
+            </>;
+            return <li key={position}>
+              {row.song ? (
+                <button type="button" onClick={() => { loadSetSong(position); if (mini) jumpButton.current?.focus(); }}
+                  aria-current={position === setPosition ? "true" : undefined}
+                  className={`w-full min-h-11 flex items-center gap-3 px-3 py-2 text-left focus:outline-none focus:ring-2 focus:ring-inset focus:ring-blue-400 hover:bg-blue-800/40 ${position === setPosition ? "bg-blue-800/50" : ""}`}>
+                  {content}<span aria-hidden>›</span>
+                </button>
+              ) : (
+                <div className="min-h-11 flex flex-wrap items-center gap-3 px-3 py-2">
+                  {content}
+                  {!mini && linking === position ? (
+                    <select aria-label={`Chart for ${row.title}`} defaultValue="" autoFocus
+                      onChange={e => { if (e.currentTarget.value) chooseChart(row.title, e.currentTarget.value); }}
+                      className="min-h-11 max-w-full rounded-lg bg-gray-800 px-2 text-sm text-gray-100">
+                      <option value="">Choose a chart…</option>
+                      {songs.filter(song => song.score.id !== source.id && song.score.sections?.length).map(song => (
+                        <option value={song.id} key={song.id}>{song.title}{song.folder ? ` · ${song.folder}` : ""}</option>
+                      ))}
+                    </select>
+                  ) : !mini ? (
+                    <button type="button" onClick={() => setLinking(position)} aria-label={`Link chart for ${row.title}`}
+                      className="min-h-11 text-sm text-blue-200 underline underline-offset-2">Link chart</button>
+                  ) : <span className="text-xs text-amber-200/90">No linked chart</span>}
+                </div>
+              )}
+            </li>;
+          })}
+        </ol>
+      </section>
+    ));
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 bg-[#0f0f1f] text-gray-100"
@@ -529,10 +632,20 @@ export default function PerformView({ score, onExit, onOpenMySongs }: PerformVie
           The relative inner wrapper sizes to content so AnnotationLayer's
           absolute inset-0 spans the actual chord chart, not just the
           viewport — annotations stay anchored to content while scrolling. */}
-      {prefs.columns === 1 ? (
+      {overview ? (
+        <div className="absolute inset-0 overflow-auto pt-20 pb-8 px-4">
+          <div className="max-w-2xl mx-auto">
+            <h1 className="text-2xl font-semibold mb-2">{score.title}</h1>
+            <p className="text-sm text-gray-300 mb-5">Tap a song to open its chart.</p>
+            {setList()}
+          </div>
+        </div>
+      ) : (
+        <div className={`absolute inset-x-0 bottom-0 ${inSetSong ? "top-28" : "top-28 sm:top-14"}`}>
+        {prefs.columns === 1 ? (
         <div
           ref={scrollRef}
-          className="absolute inset-0 overflow-auto pt-[7vh] pb-16"
+          className="absolute inset-0 overflow-auto pt-2 pb-16"
         >
           {/* No top spacer — user wants the chord chart to start at
               the top of the viewport. computeLineScrollTarget already
@@ -562,6 +675,8 @@ export default function PerformView({ score, onExit, onOpenMySongs }: PerformVie
           prefs={prefs}
           scrollRef={horizScrollRef}
         />
+        )}
+        </div>
       )}
 
       {/* Riff peek card. Mounted once for BOTH column layouts — it's
@@ -575,7 +690,7 @@ export default function PerformView({ score, onExit, onOpenMySongs }: PerformVie
           Replaces the full-width top/bottom tap zones that obscured
           lyrics. Arrow direction tracks the column mode: ↑/↓ in 1-col
           (vertical paging), ←/→ in 2-col (horizontal page-turn). */}
-      <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1 rounded-xl bg-gray-900/70 backdrop-blur-sm shadow border border-white/10 p-1">
+      {!overview && <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1 rounded-xl bg-gray-900/70 backdrop-blur-sm shadow border border-white/10 p-1">
         <button
           type="button"
           onClick={() => pageBy(-1)}
@@ -606,14 +721,37 @@ export default function PerformView({ score, onExit, onOpenMySongs }: PerformVie
             )}
           </svg>
         </button>
-      </div>
+      </div>}
 
       {/* Top-left nav cluster — Prev / Title (opens picker) / Next.
           Fixed-width cluster so the ▶ next-song arrow doesn't drift
           when song titles vary in length. Title button takes flex-1
           of the remaining space and truncates anything longer. */}
-      {songs.length > 0 && (
-        <div className="absolute top-3 left-3 flex items-center gap-1 bg-gray-900/80 backdrop-blur-sm rounded-xl p-1 shadow border border-white/10 w-[min(34rem,calc(50vw-1rem))]">
+      {inSetSong && (
+        <nav aria-label="Setlist navigation" className="absolute top-[60px] left-3 right-3 z-20 flex items-center gap-2 text-sm">
+          <button type="button" onClick={returnToSet} className="min-h-11 rounded-lg bg-gray-800 px-3">← Setlist</button>
+          <button type="button" ref={jumpButton} onClick={() => { setSetJumpOpen(open => !open); setDisplayOpen(false); setAutoScroll(false); }}
+            aria-expanded={setJumpOpen} aria-controls="perform-set-quick-list" className="min-h-11 rounded-lg bg-gray-800 px-3">
+            Jump to song ▾
+          </button>
+          {nextIndex >= 0 ? (
+            <button type="button" onClick={() => loadSetSong(nextIndex)} title={setRows[nextIndex].title}
+              className="min-h-11 rounded-lg bg-blue-700 px-3">
+              Next song →{skippedCount > 0 ? ` (skip ${skippedCount})` : ""}
+            </button>
+          ) : <span className="text-xs text-gray-300">{skippedCount > 0 ? "Remaining songs need charts" : "End of setlist"}</span>}
+        </nav>
+      )}
+      {inSetSong && setJumpOpen && (
+        <>
+          <div className="absolute inset-0 z-10" onClick={() => setSetJumpOpen(false)} />
+          <div id="perform-set-quick-list" aria-label="Jump within setlist" className="absolute top-[108px] left-3 z-30 max-h-[65dvh] overflow-y-auto w-[min(26rem,calc(100vw-1.5rem))] rounded-xl border border-white/15 bg-gray-900 p-3 shadow-xl">
+            {setList(true)}
+          </div>
+        </>
+      )}
+      {!overview && !inSetSong && songs.length > 0 && (
+        <div className="absolute top-[57px] sm:top-3 left-3 z-10 flex items-center gap-1 bg-gray-900/80 backdrop-blur-sm rounded-xl p-1 shadow border border-white/10 w-[min(28rem,calc(100vw-1.5rem))] sm:w-[min(28rem,calc(100vw-23rem))]">
           <button
             type="button"
             onClick={() => loadAt(currentIndex - 1)}
@@ -628,7 +766,10 @@ export default function PerformView({ score, onExit, onOpenMySongs }: PerformVie
             type="button"
             onClick={() => setPickerOpen(o => !o)}
             className="h-11 px-3 flex flex-col items-start justify-center text-gray-100 hover:bg-gray-800 active:bg-gray-700 rounded-lg flex-1 min-w-0"
-            title="Jump to song"
+            aria-label="Browse songs"
+            aria-expanded={pickerOpen}
+            aria-controls="perform-song-picker"
+            title="Browse songs"
           >
             {activeSet ? (
               <span className="text-[9px] uppercase tracking-wider text-pink-300 leading-none mb-0.5 truncate max-w-full">
@@ -636,9 +777,9 @@ export default function PerformView({ score, onExit, onOpenMySongs }: PerformVie
               </span>
             ) : performFolder ? (
               <span className="text-[9px] uppercase tracking-wider text-gray-400 leading-none mb-0.5 truncate max-w-full">
-                {performFolder}
+                {activeFolder === ALL_FOLDER ? "All songs" : activeFolder === UNFILED_FOLDER ? "Unfiled songs" : activeFolder}
               </span>
-            ) : null}
+            ) : <span className="text-[9px] uppercase tracking-wider text-gray-400 leading-none mb-0.5">Browse songs</span>}
             <span className="flex items-center gap-1 text-sm font-medium leading-tight w-full min-w-0">
               <span className="truncate flex-1 text-left">
                 {songsInScope[currentIndex]?.title ?? score.title ?? "Untitled"}
@@ -664,13 +805,13 @@ export default function PerformView({ score, onExit, onOpenMySongs }: PerformVie
       {/* Song picker with folder scope selector at top. The folder filter
           persists to UIState so picking 'Set 1' once keeps prev/next within
           Set 1 across song changes. */}
-      {pickerOpen && songs.length > 0 && (
+      {pickerOpen && !overview && !inSetSong && songs.length > 0 && (
         <>
           <div
             className="absolute inset-0 z-10"
             onClick={() => setPickerOpen(false)}
           />
-          <div className="absolute top-[68px] left-3 z-20 bg-white text-gray-800 rounded-xl shadow-2xl border border-gray-200 w-[min(360px,calc(100vw-1.5rem))] max-h-[60vh] overflow-hidden flex flex-col">
+          <div id="perform-song-picker" className="absolute top-[112px] sm:top-[68px] left-3 z-20 bg-white text-gray-800 rounded-xl shadow-2xl border border-gray-200 w-[min(360px,calc(100vw-1.5rem))] max-h-[60vh] overflow-hidden flex flex-col">
             {currentSongSets.length > 0 ? (
               // Chip strip: every set this song belongs to. Tap to
               // enter that set; the active set chip is highlighted.
@@ -805,7 +946,7 @@ export default function PerformView({ score, onExit, onOpenMySongs }: PerformVie
       )}
 
       {/* Mode cluster — pinned top-right in the SAME screen position used
-          in edit mode (see <AnnotateToggle /> rendered from page.tsx).
+          in edit mode (see {!overview && <AnnotateToggle />} rendered from page.tsx).
           Annotate stays in place whether you're in Edit or Perform; only
           the neighbor changes (Perform shows an Edit-out button here). */}
       <div className="absolute top-3 right-3 z-30 flex items-center gap-1 rounded-xl bg-gray-900/80 backdrop-blur-sm shadow border border-white/10 p-1">
@@ -827,7 +968,11 @@ export default function PerformView({ score, onExit, onOpenMySongs }: PerformVie
           plus a My Songs button. Positioned to the LEFT of the pinned
           mode buttons. Width budget assumes both Edit + Annotate are
           shown (~13rem). */}
-      <div className="absolute top-3 right-[14rem] flex flex-wrap items-center justify-end gap-2 max-w-[calc(100vw-15rem)]">
+      <div className="absolute top-3 left-3 sm:left-auto sm:right-[12rem] z-30 flex items-center gap-1">
+        {!overview && <button type="button" onClick={() => { setDisplayOpen(open => !open); setPickerOpen(false); setSetJumpOpen(false); }}
+          aria-expanded={displayOpen} aria-controls="perform-display-settings" className="h-11 px-3 text-sm rounded-lg bg-gray-800">Display</button>}
+        {displayOpen && !overview && (
+        <div id="perform-display-settings" className="absolute top-12 left-0 sm:left-auto sm:right-0 w-[min(24rem,calc(100vw-1.5rem))] p-3 rounded-xl bg-gray-900 border border-white/15 shadow-xl flex flex-wrap gap-2">
         <div className="flex items-center gap-1 bg-gray-900/80 backdrop-blur-sm rounded-xl p-1 shadow border border-white/10">
           <button
             type="button"
@@ -1022,6 +1167,8 @@ export default function PerformView({ score, onExit, onOpenMySongs }: PerformVie
             </button>
           </div>
         )}
+        </div>
+        )}
         {onOpenMySongs && (
           // Standalone pill with icon + text. Used to be an icon-only
           // hamburger inside the style cluster, which the user couldn't
@@ -1037,7 +1184,7 @@ export default function PerformView({ score, onExit, onOpenMySongs }: PerformVie
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2z" />
             </svg>
-            <span>Songs</span>
+            <span>Library</span>
           </button>
         )}
       </div>
@@ -1048,7 +1195,7 @@ export default function PerformView({ score, onExit, onOpenMySongs }: PerformVie
           rolling, Continue (green) when paused so the user can resume
           from where they left off (elapsed + activeBar are preserved
           across pauses; only song change or end-of-song resets them). */}
-      <button
+      {!overview && <button
         type="button"
         onClick={() => setAutoScroll((on) => !on)}
         className={`absolute bottom-20 left-1/2 -translate-x-1/2 z-40 px-6 py-3 rounded-full text-white text-base font-semibold shadow-2xl backdrop-blur-sm border border-white/20 flex items-center gap-2 ${
@@ -1075,7 +1222,7 @@ export default function PerformView({ score, onExit, onOpenMySongs }: PerformVie
             {songTempo} bpm
           </span>
         )}
-      </button>
+      </button>}
 
     </div>
   );
