@@ -1,0 +1,63 @@
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import Recorder from "../RehearsalRecorder";
+
+const mock=vi.hoisted(()=>({
+  auth:{status:"signed-in",verifiedAccount:{sub:"owner"},activeSongbookId:"book",memberships:[{songbookId:"book"}]},
+  list:vi.fn(),backup:vi.fn(),
+}));
+vi.mock("@/lib/auth",()=>({AUTH_ENABLED:true,BeforeSongbookSwitchEvent:"test-book-switch",getSnapshot:()=>mock.auth,subscribe:()=>()=>{}}));
+vi.mock("@/lib/songbook-storage",()=>({songbookScopeIsCurrent:()=>true}));
+vi.mock("@/store/score-store",()=>({useScoreStore:{getState:()=>({uiState:{}})}}));
+vi.mock("@/lib/rehearsal-recording",()=>({listRehearsals:mock.list}));
+vi.mock("@/lib/rehearsal-cloud",()=>({REHEARSAL_CLOUD_ENABLED:true,backupRehearsal:mock.backup}));
+
+let host:HTMLDivElement,root:ReturnType<typeof createRoot>;
+const take={id:"one",owner:"account:owner",state:"complete",bytes:64000,autoBackup:false,startedAt:1000};
+const button=(name:string)=>[...host.querySelectorAll("button")].find(b=>(b.getAttribute("aria-label")||b.textContent)===name);
+beforeEach(()=>{
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
+  host=document.createElement("div");document.body.append(host);root=createRoot(host);
+  mock.list.mockReset().mockResolvedValue([take]);
+  mock.backup.mockReset().mockResolvedValue(undefined);
+});
+afterEach(async()=>{await act(async()=>root.unmount());host.remove();vi.unstubAllGlobals();});
+async function open() {
+  await act(async()=>root.render(<Recorder/>));
+  await act(async()=>button("Rehearsal recorder")!.click());
+}
+
+it("backs up only the explicitly selected local-only take and keeps its local export",async()=>{
+  const second={...take,id:"two",startedAt:2000};
+  mock.list.mockResolvedValue([take,second]);
+  mock.backup.mockImplementation(async()=>{mock.list.mockResolvedValue([{...take,cloud:"saved"},second]);});
+  await open();
+  expect(mock.backup).not.toHaveBeenCalled();
+  await act(async()=>button("Back up now")!.click());
+  expect(mock.backup).toHaveBeenCalledExactlyOnceWith(take,"manual");
+  expect(host.textContent).toContain("S3 verified");
+  expect(host.textContent).toContain("Local only");
+  expect(button("Export audio")).toBeDefined();
+});
+
+it("preserves the local take and won't upload it on reconnect after a failed manual attempt",async()=>{
+  mock.backup.mockRejectedValueOnce(Error("Network interrupted"));
+  await open();
+  await act(async()=>button("Back up now")!.click());
+  expect(host.textContent).toContain("Network interrupted");
+  expect(button("Back up now")?.disabled).toBe(false);
+  expect(button("Export audio")).toBeDefined();
+  await act(async()=>window.dispatchEvent(new Event("online")));
+  expect(mock.backup).toHaveBeenCalledTimes(1);
+});
+
+it("does not disable starting a new take while a completed take uploads",async()=>{
+  let finish!:()=>void;
+  mock.backup.mockImplementation(()=>new Promise<void>(resolve=>{finish=resolve;}));
+  await open();
+  await act(async()=>button("Back up now")!.click());
+  expect(host.textContent).toContain("Uploading");
+  expect(button("● Start rehearsal")?.disabled).toBe(false);
+  await act(async()=>finish());
+});

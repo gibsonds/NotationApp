@@ -64,18 +64,20 @@ export default function RehearsalRecorder() {
       if (mounted.current && currentOwner()===account) setSessions(rows);
     } catch(e) {if(mounted.current) setError(errorText(e));}
   };
-  const syncPending=async(account:string) => {
+  const syncPending=async(account:string, manualId?:string) => {
     if (!REHEARSAL_CLOUD_ENABLED || uploadingRef.current || active.current || starting.current || currentOwner()!==account) return;
     uploadingRef.current=true;
+    if (manualId && mounted.current) {setError("");setNotice("");}
     try {
       const rows=await listRehearsals(account);
       for(const s of rows) {
-        if(!s.autoBackup || s.cloud==="saved" || s.state==="recording" || !s.bytes) continue;
+        if(s.owner!==account || (manualId ? s.id!==manualId : !s.autoBackup) || s.cloud==="saved" || s.state==="recording" || !s.bytes) continue;
         if(currentOwner()!==account || active.current || starting.current) break;
         if(mounted.current) setUploading(s.id);
-        await backupRehearsal(s);
+        await backupRehearsal(s, manualId ? "manual" : "auto");
+        if(manualId && mounted.current && currentOwner()===account) setNotice("Recording backed up to private S3.");
       }
-      if(mounted.current) setNotice("Cloud backups checked.");
+      if(!manualId && mounted.current && currentOwner()===account) setNotice("Cloud backups checked.");
     } catch(e) {if(mounted.current) setError(errorText(e));}
     finally {
       uploadingRef.current=false;
@@ -142,7 +144,7 @@ export default function RehearsalRecorder() {
   },[phase]);
 
   const start=async()=>{
-    if(starting.current || active.current || uploadingRef.current) return;
+    if(starting.current || active.current) return;
     const account=currentOwner();
     if(!account){setError("Open your signed-in songbook first.");return;}
     if(!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder==="undefined"){
@@ -292,7 +294,7 @@ export default function RehearsalRecorder() {
             <label className="flex items-center gap-2 min-h-11 text-sm"><input type="checkbox" checked={logActivity} onChange={e=>setLogActivity(e.target.checked)}/> Record chart activity for later alignment</label>
             <label className="flex items-center gap-2 min-h-11 text-sm"><input type="checkbox" checked={keepAwake} onChange={e=>setKeepAwake(e.target.checked)}/> Keep screen awake (if supported)</label>
             {REHEARSAL_CLOUD_ENABLED&&<label className="flex items-center gap-2 min-h-11 text-sm"><input type="checkbox" checked={autoBackup} onChange={e=>setAutoBackup(e.target.checked)}/> Automatically back up to private S3 after Stop</label>}
-            <button className={control+" bg-red-600 text-white w-full disabled:opacity-40"} disabled={!!uploading} onClick={()=>void start()}>● Start rehearsal</button>
+            <button className={control+" bg-red-600 text-white w-full"} onClick={()=>void start()}>● Start rehearsal</button>
           </>}
           {activeNow&&<div className="flex gap-2"><button className={control+" bg-red-600 text-white"} disabled={phase==="stopping"} onClick={stop}>Stop &amp; save</button><button className={control+" bg-gray-100"} onClick={()=>active.current?.log({kind:"marker"})}>Mark moment</button></div>}
           {error&&<p role="alert" className="text-sm text-red-700">{error}</p>}
@@ -305,7 +307,7 @@ export default function RehearsalRecorder() {
             <div className="text-xs text-gray-500">{(s.bytes/1e6).toFixed(1)} MB · {s.state==="recording"?"Unfinished":s.state} · {uploading===s.id?"Uploading…":s.cloud==="saved"?"S3 verified":s.autoBackup?"Backup pending":"Local only"}</div>
             {s.error&&<div className="text-xs text-amber-700">{s.error}</div>}
             {s.state==="recording"&&s.id!==active.current?.session.id&&<button className={control+" text-amber-700"} onClick={()=>void recover(s)}>Recover</button>}
-            {s.state!=="recording"&&s.bytes>0&&<div className="flex flex-wrap"><button className={control+" text-blue-700"} onClick={()=>void exportFile(s,false)}>Export audio</button><button className={control+" text-blue-700"} onClick={()=>void exportFile(s,true)}>Export activity log</button></div>}
+            {s.state!=="recording"&&s.bytes>0&&<div className="flex flex-wrap"><button className={control+" text-blue-700"} onClick={()=>void exportFile(s,false)}>Export audio</button><button className={control+" text-blue-700"} onClick={()=>void exportFile(s,true)}>Export activity log</button>{REHEARSAL_CLOUD_ENABLED && s.cloud!=="saved" && <button className={control+" text-blue-700 disabled:opacity-40"} disabled={!!uploading || phase!=="idle"} onClick={()=>void syncPending(s.owner,s.id)}>Back up now</button>}</div>}
           </div>)}
         </section>
       )}
