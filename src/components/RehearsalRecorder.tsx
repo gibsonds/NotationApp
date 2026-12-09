@@ -43,7 +43,8 @@ function filename(s:RehearsalSession) {
   return "Rehearsal-"+new Date(s.startedAt).toISOString().replace(/[:.]/g,"-");
 }
 
-export default function RehearsalRecorder({ onMarkerReady,onControlsReady }: {
+export default function RehearsalRecorder({ onMarkerReady,onControlsReady,performMode=false }: {
+  performMode?: boolean;
   onMarkerReady?: (marker: RehearsalMarker | null) => void;
   onControlsReady?: (controls:RehearsalPerformControls|null)=>void;
 }) {
@@ -346,9 +347,13 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady }: {
     {showReview&&<RehearsalReview key={review.session.id+":"+review.atMs} session={review.session} initialMs={review.atMs}
       close={()=>{setReview(null);setOpen(true);}} onOpen={enterReview}
       onJump={(atMs)=>{setReview(null);setOpen(false);setResumeReview({session:review.session,atMs});}}/>}
-    <div className="print-hide fixed bottom-16 left-3 z-[60]">
+    {/* In Edit, leave the feedback button below this launcher. In Perform,
+        leave the one-tap recording controls above it and the pager below. */}
+    <div className={`print-hide fixed right-[max(0.75rem,env(safe-area-inset-right))] z-[60] flex flex-col items-end ${performMode
+      ? "bottom-[calc(4rem+env(safe-area-inset-bottom))]"
+      : "bottom-[calc(6rem+env(safe-area-inset-bottom))]"}`}>
       {open&&(
-        <section aria-label="Rehearsal recorder" className="mb-2 w-[min(440px,calc(100vw-1.5rem))] max-h-[65dvh] overflow-y-auto bg-white text-gray-900 shadow-2xl border border-gray-200 rounded-xl p-4 space-y-3">
+        <section id="rehearsal-recorder-panel" aria-label="Rehearsal recorder" className="mb-2 w-[min(440px,calc(100dvw-max(0.75rem,env(safe-area-inset-left))-max(0.75rem,env(safe-area-inset-right))))] max-h-[min(65dvh,calc(100dvh-10rem-env(safe-area-inset-bottom)-env(safe-area-inset-top)))] overflow-y-auto bg-white text-gray-900 shadow-2xl border border-gray-200 rounded-xl p-4 space-y-3">
           <div className="flex items-center justify-between"><h2 className="font-semibold">Rehearsal recorder</h2><button className={control} onClick={()=>{setOpen(false);setReview(null);}}>Close</button></div>
           {phase==="idle"&&<>
             <p className="text-sm text-gray-600">Charts saves the take on this device. Keep Charts open and the screen unlocked while recording.</p>
@@ -378,10 +383,13 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady }: {
           </div>)}
         </section>
       )}
-      {resumeReview?.session.owner===owner&&phase==="idle"&&<button className={control+" mb-2 block bg-blue-700 text-white shadow-lg"} onClick={()=>enterReview(resumeReview.session,resumeReview.atMs)}>Back to rehearsal report</button>}
-      <button aria-label="Rehearsal recorder" className={control+" shadow-lg "+(activeNow?"bg-red-600 text-white":"bg-gray-900 text-white")} onClick={()=>setOpen(v=>!v)}>
-        {activeNow?(phase==="paused"?"Paused ":"● ")+elapsedLabel(elapsed):phase==="starting"?"Starting…":"● Rehearsal"}{uploading?" · Backing up":""}
-      </button>
+      <div className="flex items-center justify-end gap-2">
+        {resumeReview?.session.owner===owner&&phase==="idle"&&<button type="button" className={control+" bg-blue-700 text-white shadow-lg"} onClick={()=>enterReview(resumeReview.session,resumeReview.atMs)}>Back to rehearsal report</button>}
+        <button type="button" aria-label="Rehearsal recorder" aria-expanded={open} aria-controls={open?"rehearsal-recorder-panel":undefined}
+          className={"min-h-11 rounded-full px-4 text-sm font-medium whitespace-nowrap shadow-lg focus-visible:ring-2 focus-visible:ring-blue-500 "+(activeNow?"bg-red-600 text-white":"bg-gray-900 text-white")} onClick={()=>setOpen(v=>!v)}>
+          {activeNow?(phase==="paused"?"Paused ":"● ")+elapsedLabel(elapsed):phase==="starting"?"Starting…":"● Rehearsal"}{uploading?" · Backing up":""}
+        </button>
+      </div>
     </div>
   </>);
 }

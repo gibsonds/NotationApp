@@ -26,6 +26,14 @@ test("mark a chart section with one tap in Perform and retrieve it from the save
     Object.defineProperty(window, "MediaRecorder", { configurable: true, value: TestRecorder });
   });
   await page.goto("/");
+  const launcher = page.getByRole("button", { name: "Rehearsal recorder" });
+  const feedback = page.getByRole("button", { name: "Send feedback" });
+  await expect(launcher).toBeVisible();
+  await expect(feedback).toBeVisible();
+  const editButton = (await launcher.boundingBox())!;
+  const feedbackButton = (await feedback.boundingBox())!;
+  expect(editButton.y + editButton.height).toBeLessThanOrEqual(feedbackButton.y);
+  expect(page.viewportSize()!.width - editButton.x - editButton.width).toBeLessThan(24);
   await page.evaluate(() => {
     const score = {
       id: "rehearsal-marker-demo", title: "Rehearsal marker test", composer: "", measures: 4,
@@ -43,7 +51,23 @@ test("mark a chart section with one tap in Perform and retrieve it from the save
   const marker = perform.getByRole("button", { name: "Mark this spot" });
   await expect(perform.getByText("Play this part", { exact: true })).toBeVisible();
   await expect(marker).toHaveCount(0);
-  await page.getByRole("button", { name: "Rehearsal recorder" }).click();
+  await expect(launcher).toHaveAttribute("aria-expanded", "false");
+  await launcher.click();
+  await expect(launcher).toHaveAttribute("aria-expanded", "true");
+  const panel = page.getByRole("region", { name: "Rehearsal recorder" });
+  const launcherBox = (await launcher.boundingBox())!;
+  const panelBox = (await panel.boundingBox())!;
+  const viewport = page.viewportSize()!;
+  expect(viewport.width - launcherBox.x - launcherBox.width).toBeLessThan(24);
+  expect(viewport.height - launcherBox.y - launcherBox.height).toBeLessThan(80);
+  expect(launcherBox.height).toBeGreaterThanOrEqual(44);
+  expect(panelBox.x).toBeGreaterThanOrEqual(0);
+  expect(panelBox.y).toBeGreaterThanOrEqual(0);
+  expect(panelBox.x + panelBox.width).toBeCloseTo(launcherBox.x + launcherBox.width);
+  expect(panelBox.y + panelBox.height).toBeLessThan(launcherBox.y);
+  const pager = (await perform.getByRole("button", { name: "Next page" }).boundingBox())!;
+  expect(launcherBox.y + launcherBox.height <= pager.y || launcherBox.x >= pager.x + pager.width).toBe(true);
+
   await page.getByRole("checkbox", { name: /Record chart activity/ }).uncheck();
   const wakeLock = page.getByRole("checkbox", { name: /Keep screen awake/ });
   await wakeLock.uncheck();
@@ -54,6 +78,9 @@ test("mark a chart section with one tap in Perform and retrieve it from the save
   page.once("dialog",async dialog=>{await dialog.dismiss();throw new Error("Start should not open a browser confirmation");});
   await start.click();
   await expect(marker).toBeVisible();
+  const stopControl = (await perform.getByRole("button", { name: "Stop & save" }).boundingBox())!;
+  expect(stopControl.y + stopControl.height).toBeLessThanOrEqual(launcherBox.y);
+  await expect(launcher).toHaveAttribute("aria-expanded", "false");
   await perform.getByRole("button", { name: "Pause", exact: true }).click();
   await expect(marker).toBeDisabled();
   const stopWhilePaused=perform.getByRole("button",{name:"Stop & save",exact:true});
