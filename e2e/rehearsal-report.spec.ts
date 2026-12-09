@@ -9,7 +9,7 @@ test("a saved rehearsal opens a report with playable clips and local notes",asyn
       open.result.createObjectStore("chunks",{keyPath:["sessionId","index"]});
       open.result.createObjectStore("events",{keyPath:["sessionId","seq"]});
     };
-    const db=await new Promise<IDBDatabase>((ok,fail)=>{open.onsuccess=()=>ok(open.result);open.onerror=fail;});
+    const db=await new Promise<IDBDatabase>((ok,fail)=>{open.onsuccess=()=>ok(open.result);open.onerror=()=>fail(open.error);});
     const duration=35, rate=8000, frames=duration*rate;
     const wav=new ArrayBuffer(44+frames*2), v=new DataView(wav);
     const tag=(offset:number,s:string)=>[...s].forEach((c,i)=>v.setUint8(offset+i,c.charCodeAt(0)));
@@ -23,7 +23,7 @@ test("a saved rehearsal opens a report with playable clips and local notes",asyn
     const sessionId="test-take", startedAt=Date.now()-35000;
     const tx=db.transaction(["sessions","chunks","events"],"readwrite");
     tx.objectStore("sessions").put({id:sessionId,owner:"local-device",startedAt,endedAt:startedAt+35000, mimeType:"audio/wav",bitrate:128000,state:"complete",bytes:wav.byteLength,chunks:1,autoBackup:false});
-    tx.objectStore("chunks").put({sessionId,index:0,blob:new Blob([wav],{type:"audio/wav"})});
+    tx.objectStore("chunks").put({sessionId,index:0,blob:wav});
     [
       {kind:"chart",elapsedMs:0,title:"Rehearsal Setlist",chartId:"list"},
       {kind:"chart",elapsedMs:1000,title:"First chart",chartId:"a"},
@@ -31,7 +31,7 @@ test("a saved rehearsal opens a report with playable clips and local notes",asyn
       {kind:"marker",elapsedMs:24000,title:"Second chart",chartId:"b"},
       {kind:"stop",elapsedMs:35000},
     ].forEach((event,seq)=>tx.objectStore("events").put({...event,seq,sessionId,wallTime:startedAt+event.elapsedMs}));
-    await new Promise<void>((ok,fail)=>{tx.oncomplete=()=>ok();tx.onerror=fail;});db.close();
+    await new Promise<void>((ok,fail)=>{tx.oncomplete=()=>ok();tx.onerror=()=>fail(tx.error);});db.close();
   });
   await page.reload();
   await page.getByRole("button",{name:"Rehearsal recorder"}).click();
