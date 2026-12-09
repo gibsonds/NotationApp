@@ -580,7 +580,7 @@ export default function PerformView({ score, onExit, onOpenMySongs }: PerformVie
     return setGroups?.map((group, groupIndex) => (
       <section key={groupIndex} className="mb-4" aria-label={group.name}>
         <h2 className={mini ? "font-semibold text-sm text-gray-300 px-3 py-2" : "font-bold text-xl mb-2"}>
-          {group.name}{group.cue && <span className="ml-3 font-normal text-sm text-gray-300">{group.cue}</span>}
+          {group.name}{group.cue && " "}{group.cue && <span className="ml-3 font-normal text-sm text-gray-300">{group.cue}</span>}
         </h2>
         <ol className="rounded-xl border border-white/10 divide-y divide-white/10 overflow-hidden">
           {group.rows.map((row, rowIndex) => {
