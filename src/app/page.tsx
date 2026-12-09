@@ -1868,7 +1868,7 @@ export default function Home() {
           onClick={() => setEditTraceOpen(true)}>Recording edit trace</button>
       )}
       {editTraceOpen && <EditTraceDialog onClose={() => setEditTraceOpen(false)} />}
-      <RehearsalRecorder onMarkerReady={onRehearsalMarkerReady} onControlsReady={setRehearsalControls} />
+      <RehearsalRecorder performMode={uiState.performMode} onMarkerReady={onRehearsalMarkerReady} onControlsReady={setRehearsalControls} />
       <DebugOverlay />
     </div>
   );
