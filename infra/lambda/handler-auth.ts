@@ -15,6 +15,7 @@ import { AuthError, requireUser, type AuthedUser } from "./auth";
 import { createMultiInvite, previewMultiInvite, acceptMultiInvite, claimInviteDelivery, markInviteSent } from './multi-invites';
 import { emailInvitesEnabled, mailConfig, sendInvitation } from './invitation-mail';
 import { normalizeMailbox } from './verified-mailbox';
+import { rehearsalBackup } from "./rehearsal-backup";
 import { exchangeCode } from "./oauth-broker";
 import { ImportClaimedError, importDevice } from "./import";
 import {
@@ -147,6 +148,11 @@ export const handler = async (
       case "POST /invitations/{token}/accept": {
         if (Object.keys(parseBody(event)).length) throw new RequestError(400,'Acceptance cannot change the invitation’s books, roles or recipient.');
         return json(200, await acceptMultiInvite(need(p.token),user));
+      }
+
+      case "POST /rehearsals/{id}/backup": {
+        await limitOperation(user.sub, "rehearsal-backup", 40, 86400);
+        return json(200, await rehearsalBackup(user.sub, need(p.id), parseBody(event)));
       }
 
       case "GET /me":

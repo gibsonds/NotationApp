@@ -6,7 +6,7 @@ import { LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
 import { Alarm, ComparisonOperator, TreatMissingData } from 'aws-cdk-lib/aws-cloudwatch';
 import { ResponseHeadersPolicy, HeadersFrameOption, HeadersReferrerPolicy } from 'aws-cdk-lib/aws-cloudfront';
 
-export function secureHeaders(scope: Construct) {
+export function secureHeaders(scope: Construct, recordingOrigin?: string) {
   return new ResponseHeadersPolicy(scope, 'SecurityHeaders', {
     securityHeadersBehavior: {
       contentTypeOptions: { override: true },
@@ -14,9 +14,9 @@ export function secureHeaders(scope: Construct) {
       referrerPolicy: { referrerPolicy: HeadersReferrerPolicy.NO_REFERRER, override: true },
       strictTransportSecurity: { accessControlMaxAge: Duration.days(365), override: true },
       // Static HTML receives a second, hash-based script policy at publication.
-      contentSecurityPolicy: { contentSecurityPolicy: "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://api.anthropic.com https://api.openai.com https://*.execute-api.us-east-1.amazonaws.com; media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'", override: true },
+      contentSecurityPolicy: { contentSecurityPolicy: "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://api.anthropic.com https://api.openai.com https://*.execute-api.us-east-1.amazonaws.com" + (recordingOrigin ? " " + recordingOrigin : "") + "; media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'", override: true },
     },
-    customHeadersBehavior: { customHeaders: [{ header: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()', override: true }] },
+    customHeadersBehavior: { customHeaders: [{ header: 'Permissions-Policy', value: recordingOrigin ? 'camera=(), microphone=(self), geolocation=()' : 'camera=(), microphone=(), geolocation=()', override: true }] },
   });
 }
 export function protectApi(scope: Construct, api: HttpApi, fn: LambdaFunction, hasOAuth = false) {

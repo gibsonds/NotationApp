@@ -1,0 +1,62 @@
+// Server-selected, account-private S3 object keys. No client-supplied
+// destination, bucket name, object key, credentials, or arbitrary MIME.
+import { createHash } from "node:crypto";
+import { SignatureV4 } from "@smithy/signature-v4";
+import { Sha256 } from "@smithy/core/checksum";
+import { HttpRequest, buildQueryString } from "@smithy/core/protocols";
+import { defaultProvider } from "@aws-sdk/credential-provider-node";
+import { RequestError } from "./security";
+
+const MAX_AUDIO_BYTES=512*1024*1024;
+const MAX_LOG_BYTES=8*1024*1024;
+const extensions:Record<string,string>={"audio/mp4":"m4a","audio/webm":"webm","audio/ogg":"ogg","audio/wav":"wav","audio/mpeg":"mp3","audio/aac":"aac","audio/x-m4a":"m4a"};
+export interface BackupSpec { kind:"audio"|"events"; bytes:number; mimeType:string; filename:string; verifyOnly:boolean }
+
+export function validateBackup(id:string,b:Record<string,unknown>):BackupSpec {
+  if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(id))
+    throw new RequestError(400,"Invalid rehearsal ID.");
+  if(Object.keys(b).some(key=>!["kind","bytes","mimeType","verifyOnly"].includes(key)))
+    throw new RequestError(400,"Unexpected backup field.");
+  if(b.kind!=="audio"&&b.kind!=="events")throw new RequestError(400,"Invalid backup type.");
+  if(typeof b.bytes!=="number"||!Number.isSafeInteger(b.bytes)||b.bytes<=0||b.bytes>(b.kind==="audio"?MAX_AUDIO_BYTES:MAX_LOG_BYTES))
+    throw new RequestError(400,"Invalid recording size.");
+  if(typeof b.mimeType!=="string")throw new RequestError(400,"Invalid content type.");
+  const ext=b.kind==="audio"&&Object.hasOwn(extensions,b.mimeType)?extensions[b.mimeType]:undefined;
+  if(b.kind==="audio"&&!ext||b.kind==="events"&&b.mimeType!=="application/json")
+    throw new RequestError(400,"Unsupported recording format.");
+  if(b.verifyOnly!==undefined&&typeof b.verifyOnly!=="boolean")throw new RequestError(400,"Invalid verification option.");
+  return {kind:b.kind,bytes:b.bytes,mimeType:b.mimeType,filename:ext?"recording."+ext:"activity.json",verifyOnly:b.verifyOnly===true};
+}
+export function recordingObjectKey(sub:string,id:string,spec:BackupSpec) {
+  return "accounts/"+createHash("sha256").update(sub).digest("hex")+"/rehearsals/"+id.toLowerCase()+"/"+spec.filename;
+}
+export async function rehearsalBackup(sub:string,id:string,body:Record<string,unknown>) {
+  const spec=validateBackup(id,body);
+  const bucket=process.env.REHEARSAL_BUCKET;
+  const region=process.env.AWS_REGION??"us-east-1";
+  if(!bucket||!/^notation-charts-rehearsals-[a-z0-9-]+$/.test(bucket)||!/^us-[a-z]+-\d+$/.test(region))
+    throw new RequestError(503,"Recording backup is not configured.");
+  const hostname=bucket+".s3."+region+".amazonaws.com";
+  const path="/"+recordingObjectKey(sub,id,spec);
+  const signer=new SignatureV4({credentials:defaultProvider(),region,service:"s3",sha256:Sha256,uriEscapePath:false});
+  const head=await signer.sign(new HttpRequest({method:"HEAD",protocol:"https:",hostname,path,headers:{host:hostname}}));
+  const found=await fetch("https://"+hostname+path,{method:"HEAD",headers:head.headers,redirect:"error",signal:AbortSignal.timeout(10000)});
+  if(found.ok) {
+    if(found.headers.get("content-length")!==String(spec.bytes)||found.headers.get("content-type")!==spec.mimeType)
+      throw new RequestError(409,"A different backup already exists for this rehearsal. Original preserved.");
+    return {saved:true};
+  }
+  // S3 returns 403 for missing objects when ListBucket is not granted.
+  // Never broaden IAM to ListBucket merely to distinguish that case.
+  if(found.status!==403&&found.status!==404)throw new RequestError(503,"S3 verification unavailable.");
+  if(spec.verifyOnly)throw new RequestError(409,"Backup has not been verified.");
+  const headers={"content-type":spec.mimeType,"if-none-match":"*","x-amz-content-sha256":"UNSIGNED-PAYLOAD"};
+  const signed=await signer.presign(new HttpRequest({
+    method:"PUT",protocol:"https:",hostname,path,
+    headers:{host:hostname,"content-length":String(spec.bytes),...headers},
+  }),{
+    expiresIn:1200,unhoistableHeaders:new Set(["x-amz-content-sha256"]),
+    signableHeaders:new Set(["content-length","content-type","if-none-match","x-amz-content-sha256"]),
+  });
+  return {saved:false,url:"https://"+hostname+path+"?"+buildQueryString(signed.query??{}),headers};
+}

@@ -1,0 +1,306 @@
+"use client";
+
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { AUTH_ENABLED, getSnapshot, subscribe } from "@/lib/auth";
+import { songbookScopeIsCurrent } from "@/lib/songbook-storage";
+import { useScoreStore } from "@/store/score-store";
+import { appendChunk, appendEvent, chooseRecordingMime, elapsedLabel, listRehearsals,
+  MAX_REHEARSAL_BYTES, putSession, readAudio, readEventLog, recordingExtension,
+  type RehearsalEvent, type RehearsalSession } from "@/lib/rehearsal-recording";
+import { backupRehearsal, REHEARSAL_CLOUD_ENABLED } from "@/lib/rehearsal-cloud";
+
+type Phase="idle"|"starting"|"recording"|"stopping";
+type EventData=Omit<RehearsalEvent,"sessionId"|"seq"|"elapsedMs"|"wallTime">;
+interface Active {
+  session:RehearsalSession; recorder:MediaRecorder; stream:MediaStream;
+  origin:number; queue:Promise<void>; seq:number; failure:string;
+  cleanup:()=>void; log:(event:EventData)=>void;
+}
+const control="min-h-11 rounded-lg px-3 text-sm font-medium focus-visible:ring-2 focus-visible:ring-blue-500";
+function currentOwner():string|null {
+  if (!AUTH_ENABLED) return "local-device";
+  const a=getSnapshot();
+  return a.status==="signed-in" && a.verifiedAccount && a.memberships.some(b=>b.songbookId===a.activeSongbookId)
+    && songbookScopeIsCurrent() ? "account:"+a.verifiedAccount.sub : null;
+}
+function chartEvent():EventData {
+  const s=useScoreStore.getState();
+  return {kind:"chart",chartId:s.uiState.currentSongId??s.score?.id,title:s.score?.title,bookId:getSnapshot().activeSongbookId??undefined};
+}
+function download(blob:Blob,name:string) {
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement("a"); a.href=url; a.download=name;
+  document.body.appendChild(a); a.click(); a.remove();
+  window.setTimeout(()=>URL.revokeObjectURL(url),60000);
+}
+function errorText(error:unknown) {
+  return error instanceof Error ? error.message : "Unexpected recording error.";
+}
+function filename(s:RehearsalSession) {
+  return "Rehearsal-"+new Date(s.startedAt).toISOString().replace(/[:.]/g,"-");
+}
+
+export default function RehearsalRecorder() {
+  const auth=useSyncExternalStore(subscribe,getSnapshot,getSnapshot);
+  const owner=currentOwner();
+  const [open,setOpen]=useState(false);
+  const [phase,setPhase]=useState<Phase>("idle");
+  const [elapsed,setElapsed]=useState(0);
+  const [error,setError]=useState("");
+  const [notice,setNotice]=useState("");
+  const [sessions,setSessions]=useState<RehearsalSession[]>([]);
+  const [uploading,setUploading]=useState<string|null>(null);
+  const [autoBackup,setAutoBackup]=useState(REHEARSAL_CLOUD_ENABLED);
+  const [logActivity,setLogActivity]=useState(true);
+  const [keepAwake,setKeepAwake]=useState(true);
+  const active=useRef<Active|null>(null);
+  const starting=useRef(false);
+  const mounted=useRef(true);
+  const uploadingRef=useRef(false);
+  const confirmedConsent=useRef(false);
+  const refresh=async (account:string) => {
+    try {
+      const rows=await listRehearsals(account);
+      if (mounted.current && currentOwner()===account) setSessions(rows);
+    } catch(e) {if(mounted.current) setError(errorText(e));}
+  };
+  const syncPending=async(account:string) => {
+    if (!REHEARSAL_CLOUD_ENABLED || uploadingRef.current || active.current || starting.current || currentOwner()!==account) return;
+    uploadingRef.current=true;
+    try {
+      const rows=await listRehearsals(account);
+      for(const s of rows) {
+        if(!s.autoBackup || s.cloud==="saved" || s.state==="recording" || !s.bytes) continue;
+        if(currentOwner()!==account || active.current || starting.current) break;
+        if(mounted.current) setUploading(s.id);
+        await backupRehearsal(s);
+      }
+      if(mounted.current) setNotice("Cloud backups checked.");
+    } catch(e) {if(mounted.current) setError(errorText(e));}
+    finally {
+      uploadingRef.current=false;
+      if(mounted.current) setUploading(null);
+      await refresh(account);
+    }
+  };
+
+  const stop=() => {
+    const a=active.current;
+    if (!a || a.recorder.state==="inactive") return;
+    if(mounted.current) setPhase("stopping");
+    a.log({kind:"stop"});
+    try {a.recorder.stop();} catch(e) {
+      a.failure=errorText(e);
+      a.stream.getTracks().forEach(t=>t.stop());
+    }
+  };
+  useEffect(()=>{
+    mounted.current=true;
+    return ()=>{
+      mounted.current=false;
+      const a=active.current;
+      if(a && a.recorder.state!=="inactive") {
+        a.failure=a.failure||"Charts closed before recording finished.";
+        try {a.recorder.stop();} catch {a.stream.getTracks().forEach(t=>t.stop());}
+      }
+    };
+  },[]);
+  useEffect(()=>{
+    const a=active.current;
+    if (a && a.session.owner!==currentOwner()) {
+      a.failure="Account or songbook session changed; recording stopped.";
+      stop();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[auth]);
+  useEffect(()=>{
+    if(!owner) return;
+    void refresh(owner);
+    void syncPending(owner);
+    const online=()=>{void syncPending(owner);};
+    window.addEventListener("online",online);
+    return ()=>window.removeEventListener("online",online);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[owner]);
+  useEffect(()=>{
+    if(phase!=="recording" && phase!=="stopping") return;
+    const t=window.setInterval(()=>{if(active.current)setElapsed(performance.now()-active.current.origin);},500);
+    const warn=(e:BeforeUnloadEvent)=>{e.preventDefault();e.returnValue="";};
+    window.addEventListener("beforeunload",warn);
+    return ()=>{window.clearInterval(t);window.removeEventListener("beforeunload",warn);};
+  },[phase]);
+
+  const start=async()=>{
+    if(starting.current || active.current || uploadingRef.current) return;
+    const account=currentOwner();
+    if(!account){setError("Open your signed-in songbook first.");return;}
+    if(!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder==="undefined"){
+      setError("This browser cannot record audio. Use your own recorder for tonight.");return;
+    }
+    if(!confirmedConsent.current) {
+      if(!confirm("Record the whole rehearsal, including any conversation, only with everyone's consent. Audio stays private; automatic S3 backup is optional. Start recording?")) return;
+      confirmedConsent.current=true;
+    }
+    starting.current=true;
+    setPhase("starting");setError("");setNotice("");setElapsed(0);
+    let stream:MediaStream|undefined;
+    let created:RehearsalSession|undefined;
+    try {
+      stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:{ideal:2}}});
+      if(!mounted.current || currentOwner()!==account) throw new Error("Account changed; recording cancelled.");
+      const mime=chooseRecordingMime(m=>MediaRecorder.isTypeSupported(m));
+      const recorder=new MediaRecorder(stream,{audioBitsPerSecond:160000,...(mime?{mimeType:mime}:{})});
+      const baseMime=recorder.mimeType.split(";")[0] || mime?.split(";")[0] || "audio/webm";
+      const session:RehearsalSession={id:crypto.randomUUID(),owner:account,startedAt:Date.now(),mimeType:baseMime,
+        bitrate:recorder.audioBitsPerSecond||160000,state:"recording",bytes:0,chunks:0,
+        autoBackup:autoBackup&&REHEARSAL_CLOUD_ENABLED,cloud:autoBackup&&REHEARSAL_CLOUD_ENABLED?"pending":undefined};
+      await putSession(session);created=session;
+      if(!mounted.current || currentOwner()!==account) throw new Error("Account changed; recording cancelled.");
+      const a:Active={session,recorder,stream,origin:performance.now(),queue:Promise.resolve(),seq:0,failure:"",
+        cleanup:()=>{},log:()=>{}};
+      active.current=a;
+      let logFailed=false, lastScroll=-Infinity;
+      const fail=(message:string)=>{a.failure=message;if(mounted.current)setError(message);stop();};
+      a.log=(event)=>{
+        if(!logActivity && event.kind!=="stop") return;
+        if(logFailed) return;
+        const row:RehearsalEvent={...event,sessionId:session.id,seq:a.seq++,elapsedMs:Math.round(performance.now()-a.origin),wallTime:Date.now()};
+        a.queue=a.queue.then(()=>appendEvent(row)).catch(e=>{
+          logFailed=true;
+          if(mounted.current)setError("Activity log incomplete: "+errorText(e)+". Audio capture continues.");
+        });
+      };
+      recorder.ondataavailable=(event)=>{
+        if(!event.data.size)return;
+        const blob=event.data;
+        a.queue=a.queue.then(async()=>{
+          if(a.session.bytes+blob.size>MAX_REHEARSAL_BYTES) {
+            fail("512 MiB recording limit reached. Earlier audio is retained; export and start a new session.");
+            return;
+          }
+          // Snapshot metadata and commit it atomically with this chunk.
+          const next={...a.session,bytes:a.session.bytes+blob.size,chunks:a.session.chunks+1};
+          await appendChunk(next,a.session.chunks,blob);
+          a.session=next;
+        }).catch(e=>fail("Local audio write failed: "+errorText(e)+". Earlier chunks may be recoverable."));
+      };
+      const unsubscribe=useScoreStore.subscribe((s,previous)=>{
+        if(s.uiState.currentSongId!==previous.uiState.currentSongId||s.score?.id!==previous.score?.id) a.log(chartEvent());
+      });
+      let wake:WakeLockSentinel|undefined;
+      const requestWake=async()=>{
+        if(!keepAwake||!navigator.wakeLock||document.hidden||active.current!==a||wake&&!wake.released) return;
+        try {
+          const lock=await navigator.wakeLock.request("screen");
+          if(active.current===a)wake=lock;else await lock.release();
+        }catch{/* Recording stays available; wake lock is best effort. */}
+      };
+      const visibility=()=>{a.log({kind:"visibility",hidden:document.hidden});if(!document.hidden)void requestWake();};
+      const scroll=(event:Event)=>{
+        const target=event.target;
+        if(!(target instanceof HTMLElement)||performance.now()-lastScroll<2000)return;
+        // Only capture scroll positions from chart containers, never text
+        // or unrelated input/click payloads. These are alignment hints.
+        if(!target.querySelector("[data-bar-line]"))return;
+        lastScroll=performance.now();a.log({kind:"scroll",chartId:useScoreStore.getState().uiState.currentSongId??undefined,position:Math.round(Math.max(target.scrollTop,target.scrollLeft))});
+      };
+      const ended=()=>{if(recorder.state!=="inactive"){a.failure="Microphone disconnected or interrupted.";stop();}};
+      document.addEventListener("visibilitychange",visibility);
+      document.addEventListener("scroll",scroll,true);
+      stream.getTracks().forEach(t=>t.addEventListener("ended",ended));
+      a.cleanup=()=>{
+        unsubscribe();
+        document.removeEventListener("visibilitychange",visibility);
+        document.removeEventListener("scroll",scroll,true);
+        a.stream.getTracks().forEach(t=>{t.removeEventListener("ended",ended);t.stop();});
+        if(wake)void wake.release().catch(()=>{});
+      };
+      recorder.onerror=()=>fail("Recorder reported an error. Earlier saved audio is retained.");
+      recorder.onstop=()=>{
+        a.cleanup();
+        if(mounted.current)setPhase("stopping");
+        void (async()=>{
+          await a.queue;
+          const saved:RehearsalSession={...a.session,endedAt:Date.now(),state:a.failure?"interrupted":"complete",error:a.failure||(logFailed?"Activity log incomplete":undefined)};
+          try {
+            await putSession(saved);
+            if(mounted.current&&currentOwner()===account) {
+              setNotice(saved.bytes?"Recording saved locally. Export a copy or leave Charts open for backup.":"No audio data was captured.");
+              setOpen(true);
+            }
+          }catch(e){if(mounted.current)setError("Could not finalize recording: "+errorText(e));}
+          finally {
+            if(active.current===a)active.current=null;
+            if(mounted.current)setPhase("idle");
+            await refresh(account);
+            if(saved.autoBackup&&saved.bytes&&currentOwner()===account)void syncPending(account);
+          }
+        })();
+      };
+      recorder.start(5000);
+      a.origin=performance.now();
+      a.log(chartEvent());
+      setPhase("recording");setOpen(false);
+      void requestWake();
+    } catch(e) {
+      const a=active.current;
+      if(a){a.cleanup();active.current=null;}
+      stream?.getTracks().forEach(t=>t.stop());
+      if(created)await putSession({...created,state:"interrupted",endedAt:Date.now(),error:errorText(e)}).catch(()=>{});
+      if(mounted.current){setError(errorText(e));setPhase("idle");}
+    } finally{starting.current=false;}
+  };
+
+  const exportFile=async(s:RehearsalSession,log:boolean)=>{
+    if(currentOwner()!==s.owner)return;
+    try {
+      const blob=log?await readEventLog(s.owner,s.id):await readAudio(s.owner,s.id);
+      if(currentOwner()!==s.owner)return;
+      download(blob,filename(s)+(log?"-activity.json":"."+recordingExtension(s.mimeType)));
+    }catch(e){setError(errorText(e));}
+  };
+  const recover=async(s:RehearsalSession)=>{
+    if(currentOwner()!==s.owner||active.current?.session.id===s.id)return;
+    if(!confirm("Only recover if this recording is no longer running in another tab. The audio container may require repair. Continue?"))return;
+    try{
+      await putSession({...s,state:"interrupted",endedAt:Date.now(),error:"Recovered incomplete recording."});
+      await refresh(s.owner);
+      if(s.autoBackup)void syncPending(s.owner);
+    }catch(e){setError(errorText(e));}
+  };
+  const activeNow=phase==="recording"||phase==="stopping";
+  const rows=owner?sessions.filter(s=>s.owner===owner):[];
+  if(!owner&&!activeNow)return null;
+  return (
+    <div className="print-hide fixed bottom-16 left-3 z-[60]">
+      {open&&(
+        <section aria-label="Rehearsal recorder" className="mb-2 w-[min(440px,calc(100vw-1.5rem))] max-h-[65dvh] overflow-y-auto bg-white text-gray-900 shadow-2xl border border-gray-200 rounded-xl p-4 space-y-3">
+          <div className="flex items-center justify-between"><h2 className="font-semibold">Rehearsal recorder</h2><button className={control} onClick={()=>setOpen(false)}>Close</button></div>
+          {phase==="idle"&&<>
+            <p className="text-sm text-gray-600">Start once. Switch songs normally. Stop at the end. Recording includes room conversation; get everyone's permission. Keep Charts open and unlocked for reliable browser capture.</p>
+            <label className="flex items-center gap-2 min-h-11 text-sm"><input type="checkbox" checked={logActivity} onChange={e=>setLogActivity(e.target.checked)}/> Record chart activity for later alignment</label>
+            <label className="flex items-center gap-2 min-h-11 text-sm"><input type="checkbox" checked={keepAwake} onChange={e=>setKeepAwake(e.target.checked)}/> Keep screen awake (if supported)</label>
+            {REHEARSAL_CLOUD_ENABLED&&<label className="flex items-center gap-2 min-h-11 text-sm"><input type="checkbox" checked={autoBackup} onChange={e=>setAutoBackup(e.target.checked)}/> Automatically back up to private S3 after Stop</label>}
+            <button className={control+" bg-red-600 text-white w-full disabled:opacity-40"} disabled={!!uploading} onClick={()=>void start()}>● Start rehearsal</button>
+          </>}
+          {activeNow&&<div className="flex gap-2"><button className={control+" bg-red-600 text-white"} disabled={phase==="stopping"} onClick={stop}>Stop &amp; save</button><button className={control+" bg-gray-100"} onClick={()=>active.current?.log({kind:"marker"})}>Mark moment</button></div>}
+          {error&&<p role="alert" className="text-sm text-red-700">{error}</p>}
+          {notice&&<p role="status" className="text-sm text-gray-600">{notice}</p>}
+          <div className="border-t border-gray-200 pt-2 flex items-center justify-between"><h3 className="text-sm font-medium">Recordings on this device</h3>
+            {REHEARSAL_CLOUD_ENABLED&&<button className={control+" text-blue-700"} disabled={!!uploading||phase!=="idle"} onClick={()=>owner&&void syncPending(owner)}>Retry backup</button>}</div>
+          {!rows.length&&<p className="text-xs text-gray-500">Your recordings will appear here. Export originals to Files for a durable backup.</p>}
+          {rows.map(s=><div key={s.id} className="border rounded-lg p-2">
+            <div className="text-sm font-medium">{new Date(s.startedAt).toLocaleString()}</div>
+            <div className="text-xs text-gray-500">{(s.bytes/1e6).toFixed(1)} MB · {s.state==="recording"?"Unfinished":s.state} · {uploading===s.id?"Uploading…":s.cloud==="saved"?"S3 verified":s.autoBackup?"Backup pending":"Local only"}</div>
+            {s.error&&<div className="text-xs text-amber-700">{s.error}</div>}
+            {s.state==="recording"&&s.id!==active.current?.session.id&&<button className={control+" text-amber-700"} onClick={()=>void recover(s)}>Recover</button>}
+            {s.state!=="recording"&&s.bytes>0&&<div className="flex flex-wrap"><button className={control+" text-blue-700"} onClick={()=>void exportFile(s,false)}>Export audio</button><button className={control+" text-blue-700"} onClick={()=>void exportFile(s,true)}>Export activity log</button></div>}
+          </div>)}
+        </section>
+      )}
+      <button aria-label="Rehearsal recorder" className={control+" shadow-lg "+(activeNow?"bg-red-600 text-white":"bg-gray-900 text-white")} onClick={()=>setOpen(v=>!v)}>
+        {activeNow?"● "+elapsedLabel(elapsed):phase==="starting"?"Starting…":"● Rehearsal"}{uploading?" · Backing up":""}
+      </button>
+    </div>
+  );
+}

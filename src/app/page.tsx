@@ -25,6 +25,7 @@ import SongbookInviteFlow from "@/components/SongbookInviteFlow";
 import ApiKeyModal from "@/components/ApiKeyModal";
 import JoinSongbookModal from "@/components/JoinSongbookModal";
 import PerformView from "@/components/PerformView";
+import RehearsalRecorder from "@/components/RehearsalRecorder";
 import PersistFailureBanner from "@/components/PersistFailureBanner";
 import FeedbackModal from "@/components/FeedbackModal";
 import { CLOUD_ENABLED, getDeviceId, setDeviceId, cloudPutSong, syncSongbook, enqueueOffline } from "@/lib/song-cloud";
@@ -1836,6 +1837,7 @@ export default function Home() {
           onClick={() => setEditTraceOpen(true)}>Recording edit trace</button>
       )}
       {editTraceOpen && <EditTraceDialog onClose={() => setEditTraceOpen(false)} />}
+      <RehearsalRecorder />
       <DebugOverlay />
     </div>
   );

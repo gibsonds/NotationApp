@@ -8,7 +8,8 @@ import { HttpLambdaIntegration } from "aws-cdk-lib/aws-apigatewayv2-integrations
 import { AttributeType, BillingMode, Table } from "aws-cdk-lib/aws-dynamodb";
 import { Runtime } from "aws-cdk-lib/aws-lambda";
 import { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
-import { Bucket, BlockPublicAccess } from "aws-cdk-lib/aws-s3";
+import { Bucket, BlockPublicAccess, BucketEncryption, HttpMethods } from "aws-cdk-lib/aws-s3";
+import { PolicyStatement } from "aws-cdk-lib/aws-iam";
 import {
   Distribution,
   ViewerProtocolPolicy,
@@ -71,6 +72,24 @@ export class NotationAuthStack extends Stack {
       props.legacyTableName
     );
 
+    // Separate private archive, never a web origin. Account/session object
+    // names are derived by the authenticated backup handler.
+    const recordings = new Bucket(this, "RehearsalBucket", {
+      bucketName: "notation-charts-rehearsals-" + this.account + "-" + this.region + suffix,
+      blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
+      encryption: BucketEncryption.S3_MANAGED,
+      versioned: true, enforceSSL: true,
+      removalPolicy: RemovalPolicy.RETAIN,
+      cors: [{
+        allowedOrigins: [...new Set([...appOrigins, "https://charts.collisionstorm.com"])],
+        allowedMethods: [HttpMethods.PUT],
+        allowedHeaders: ["content-type", "if-none-match", "x-amz-content-sha256"],
+        exposedHeaders: ["ETag"],
+        maxAge: 300,
+      }],
+      lifecycleRules: [{ abortIncompleteMultipartUploadAfter: Duration.days(1) }],
+    });
+
     const fn = new NodejsFunction(this, "Handler", {
       entry: path.join(__dirname, "..", "lambda", "handler-auth.ts"),
       runtime: Runtime.NODEJS_22_X,
@@ -83,6 +102,7 @@ export class NotationAuthStack extends Stack {
       timeout: Duration.seconds(30),
       environment: {
         TABLE_NAME: table.tableName,
+        REHEARSAL_BUCKET: recordings.bucketName,
         SESSION_TABLE_NAME: sessions.tableName,
         COOKIE_SESSIONS: "1",
         SESSION_MIGRATION_UNTIL: "2026-10-16T00:00:00Z",
@@ -104,6 +124,7 @@ export class NotationAuthStack extends Stack {
       },
     });
     table.grantReadWriteData(fn);
+    fn.addToRolePolicy(new PolicyStatement({actions:["s3:PutObject","s3:GetObject"],resources:[recordings.arnForObjects("accounts/*")]}));
     sessions.grantReadWriteData(fn);
     Secret.fromSecretNameV2(this, "OAuthClientSecret", "NotationApp/oauth42/client-secret").grantRead(fn);
     legacyTable.grantReadData(fn);
@@ -125,7 +146,7 @@ export class NotationAuthStack extends Stack {
         origin: S3BucketOrigin.withOriginAccessControl(siteBucket),
         viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
         cachePolicy: CachePolicy.CACHING_OPTIMIZED,
-        responseHeadersPolicy: secureHeaders(this),
+        responseHeadersPolicy: secureHeaders(this, "https://" + recordings.bucketRegionalDomainName),
         functionAssociations: [{ eventType: FunctionEventType.VIEWER_REQUEST, function: new EdgeFunction(this, "StaticPath", { code: FunctionCode.fromInline("function handler(event) { var r = event.request; if (r.uri.endsWith('/')) r.uri += 'index.html'; return r; }") }) }],
       },
       defaultRootObject: "index.html",
@@ -173,6 +194,7 @@ export class NotationAuthStack extends Stack {
     api.addRoutes({ path: "/oauth/exchange", methods: [HttpMethod.POST], integration });
     api.addRoutes({ path: "/oauth/refresh", methods: [HttpMethod.POST], integration });
     api.addRoutes({ path: "/me", methods: [HttpMethod.GET], integration });
+    api.addRoutes({ path: "/rehearsals/{id}/backup", methods: [HttpMethod.POST], integration });
     api.addRoutes({ path: "/songbooks", methods: [HttpMethod.POST], integration });
     api.addRoutes({
       path: "/songbooks/{id}/members",
@@ -227,6 +249,7 @@ export class NotationAuthStack extends Stack {
     });
     api.addRoutes({ path: "/import-device", methods: [HttpMethod.POST], integration });
 
+    new CfnOutput(this, "RehearsalBucketName", { value: recordings.bucketName });
     new CfnOutput(this, "ApiUrl", { value: api.apiEndpoint });
     new CfnOutput(this, "TableName", { value: table.tableName });
     new CfnOutput(this, "SiteBucketName", { value: siteBucket.bucketName });
