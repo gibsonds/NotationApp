@@ -55,7 +55,7 @@ export default function PerformRehearsalNotes({
   return <NotesContext.Provider value={{sections:counts,show:setViewer}}>
     {children}
     {!hidden&&notes.length>0&&<button type="button" onClick={()=>setViewer(null)}
-      className={control+" print-hide absolute bottom-3 right-3 z-20 bg-gray-900/90 text-purple-200 border border-purple-300/30"}>
+      className={control+" print-hide absolute bottom-16 right-3 z-20 bg-gray-900/90 text-purple-200 border border-purple-300/30"}>
       Rehearsal notes
     </button>}
     {showDialog&&<dialog ref={dialog} aria-label={draft?"Add private chart note":"Private rehearsal notes"}
