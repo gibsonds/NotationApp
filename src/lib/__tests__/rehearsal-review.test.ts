@@ -25,3 +25,14 @@ it("offers pulse candidates for reproducible beats and refuses silence",()=>{
   expect([p?.bpm,p?.alternate]).toContain(100);
   expect(estimatePulse(audio,rate,4,8)).toBeNull();
 });
+
+it("only uses section hints from the same chart, book, and active range",async()=>{
+  const {rehearsalSectionAt}=await import("../rehearsal-review");
+  const span={title:"One",chartId:"chart",bookId:"book",startMs:1000,endMs:30000};
+  const cue=(seq:number,elapsedMs:number,sectionId:string,bookId="book")=>({kind:"scroll" as const,seq,elapsedMs,sectionId,chartId:"chart",bookId});
+  const log=[cue(1,500,"earlier-visit"),cue(2,4000,"intro"),cue(3,7000,"other-book","another"),cue(4,9000,"chorus")];
+  expect(rehearsalSectionAt(log,span,1500)).toBeUndefined();
+  expect(rehearsalSectionAt(log,span,8000)?.sectionId).toBe("intro");
+  expect(rehearsalSectionAt(log,span,9500)?.sectionId).toBe("chorus");
+  expect(rehearsalSectionAt(log,span,30000)).toBeUndefined();
+});

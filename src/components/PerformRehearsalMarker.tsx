@@ -1,8 +1,9 @@
 "use client";
 
+import type { RehearsalPerformControls } from "@/lib/rehearsal-recording";
 import { useEffect, useRef, useState } from "react";
 
-export default function PerformRehearsalMarker({ onMark }: { onMark: () => Promise<boolean> }) {
+export default function PerformRehearsalMarker({ onMark,controls }: { onMark: () => Promise<boolean>;controls:RehearsalPerformControls }) {
   const [feedback, setFeedback] = useState("");
   const reset = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latest = useRef(0);
@@ -11,11 +12,13 @@ export default function PerformRehearsalMarker({ onMark }: { onMark: () => Promi
     if (reset.current !== null) clearTimeout(reset.current);
   }, []);
 
+  const secondary="min-h-11 rounded-lg border border-gray-500 bg-gray-900/95 px-2 text-sm text-white shadow-lg focus-visible:outline-2 focus-visible:outline-white disabled:opacity-50";
   return (
-    <div className="absolute bottom-[max(7rem,env(safe-area-inset-bottom))] right-[max(0.5rem,env(safe-area-inset-right))] z-30">
+    <div className="absolute bottom-[max(7rem,env(safe-area-inset-bottom))] right-[max(0.5rem,env(safe-area-inset-right))] z-30 flex flex-col items-end gap-1.5">
+      {controls.phase==="saved"? <button className={secondary} type="button" onClick={controls.newTake}>New take</button> : <>
       <button
-        type="button" aria-label="Mark this spot" title="Mark this spot"
-        className="flex min-h-11 items-center gap-1 rounded-lg border border-amber-300/50 bg-gray-900/95 px-2.5 text-sm font-medium text-amber-200 shadow-lg focus-visible:outline-2 focus-visible:outline-amber-300"
+        type="button" disabled={controls.phase!=="recording"} aria-label="Mark this spot" title="Mark this spot"
+        className="flex min-h-11 items-center gap-1 rounded-lg border border-amber-300/50 bg-gray-900/95 px-2.5 text-sm font-medium text-amber-200 shadow-lg focus-visible:outline-2 focus-visible:outline-amber-300 disabled:opacity-50"
         onClick={async () => {
           const request = ++latest.current;
           if (reset.current !== null) clearTimeout(reset.current);
@@ -31,6 +34,10 @@ export default function PerformRehearsalMarker({ onMark }: { onMark: () => Promi
         </svg>
         Mark this spot
       </button>
+      <div aria-label="Rehearsal recording controls" className="flex gap-1">
+        <button type="button" className={secondary} disabled={controls.phase==="stopping"} onClick={controls.togglePause}>{controls.phase==="paused"?"Resume":"Pause"}</button>
+        <button type="button" className={secondary+" text-red-200"} disabled={controls.phase==="stopping"} onClick={controls.stop}>{controls.phase==="stopping"?"Saving…":"Stop & save"}</button>
+      </div></>}
       <span role="status" className={feedback ? "pointer-events-none absolute right-0 top-full mt-1 whitespace-nowrap rounded bg-gray-900 px-2 py-1 text-xs text-white" : "sr-only"}>
         {feedback}
       </span>

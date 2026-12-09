@@ -1,5 +1,7 @@
 "use client";
 
+import { PerformSectionRehearsalNotes, usePerformRehearsalNotesLayout } from "@/components/PerformRehearsalNotes";
+
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChordChartSection, ChordChartLine, Score, Riff } from "@/lib/schema";
 import { wrapChordLineAtBars } from "@/lib/chord-line-wrap";
@@ -232,13 +234,15 @@ export default function PaginatedPerformChart({
     setMaxCharsPerRow((cur) => (cur === next ? cur : next));
   }, []);
 
+  const notesLayout=usePerformRehearsalNotesLayout();
+
   // Measure-then-pack on mount, when score or prefs change, and on resize.
   // maxCharsPerRow goes first because pagination's height measurements
   // depend on whether lines have wrapped into multiple sub-rows.
   useLayoutEffect(() => {
     recomputeMaxChars();
     recompute();
-  }, [recompute, recomputeMaxChars, prefs.fontSize, prefs.lineHeight, prefs.letterSpacing, maxCharsPerRow]);
+  }, [recompute, recomputeMaxChars, prefs.fontSize, prefs.lineHeight, prefs.letterSpacing, maxCharsPerRow, notesLayout]);
 
   useEffect(() => {
     const ro = new ResizeObserver(() => {
@@ -283,11 +287,7 @@ export default function PaginatedPerformChart({
           sectionId={runSectionId}
           section={runHeaderSection /* may be null = continuation */}
           continuation={!runStartedWithHeader}
-          continuationLabel={
-            !runStartedWithHeader
-              ? score.sections.find((s) => s.id === runSectionId)?.label
-              : undefined
-          }
+          continuationLabel={!runStartedWithHeader ? score.sections.find((s) => s.id === runSectionId)?.label : undefined}
           lines={runLines}
           maxCharsPerRow={maxCharsPerRow}
           riffsByLine={runSectionId ? riffsBySection.get(runSectionId) : undefined}
@@ -361,7 +361,7 @@ export default function PaginatedPerformChart({
               ref={(el) => { measureRefs.current.set(key, el); }}
             >
               {b.kind === "header" ? (
-                <PerformSectionHeader section={b.section} />
+                <PerformSectionHeader section={b.section} measureOnly />
               ) : (
                 <PerformLine
                   line={b.line}
@@ -379,12 +379,14 @@ export default function PaginatedPerformChart({
           one page per click. */}
       <div
         ref={scrollRef}
+        data-rehearsal-perform-scroll="horizontal"
         className="h-full overflow-x-auto overflow-y-hidden snap-x snap-mandatory flex"
         style={{ scrollbarWidth: "none" }}
       >
         {pages.map((page, i) => (
           <div
             key={i}
+            data-rehearsal-page
             className="shrink-0 w-full h-full snap-start grid grid-cols-2 gap-8 px-4 py-2"
           >
             <div className="overflow-hidden">{renderColumn(page.col1)}</div>
@@ -465,10 +467,11 @@ const PERFORM_NAV_LABELS: Record<string, string> = {
   "d.s. al coda": "D.S. al Coda",
 };
 
-function PerformSectionHeader({ section }: { section: ChordChartSection }) {
+function PerformSectionHeader({ section, measureOnly }: { section: ChordChartSection; measureOnly?:boolean }) {
   return (
     <h3 className="text-pink-300 italic font-semibold text-base mb-1 inline-flex items-baseline flex-wrap gap-2">
       <span>{section.label}</span>
+      <PerformSectionRehearsalNotes sectionId={section.id} measureOnly={measureOnly} />
       {section.endingNumber && (
         <span className="text-xs font-mono text-amber-300 border-2 border-b-0 border-amber-300/80 px-1.5 pt-0.5 leading-tight">
           {section.endingNumber}.
@@ -599,7 +602,8 @@ function PerformSectionGroup({
   onOpenRiff?: (riff: Riff) => void;
 }) {
   return (
-    <section className="mb-3" data-rehearsal-section={sectionId}>
+    <section className="mb-3" data-rehearsal-section={sectionId}
+      data-rehearsal-section-label={section?.label??continuationLabel}>
       {!continuation && section && <PerformSectionHeader section={section} />}
       {continuation && continuationLabel && (
         <div className="text-pink-300/60 italic text-xs mb-1">

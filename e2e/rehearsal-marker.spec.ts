@@ -15,6 +15,8 @@ test("mark a chart section with one tap in Perform and retrieve it from the save
       ondataavailable?: (event: { data: Blob }) => void;
       onstop?: () => void;
       start() { this.state = "recording"; }
+    pause() { this.state = "paused"; }
+    resume() { this.state = "recording"; }
       stop() {
         this.state = "inactive";
         this.ondataavailable?.({ data: new Blob(["fake audio"], { type: this.mimeType }) });
@@ -45,16 +47,30 @@ test("mark a chart section with one tap in Perform and retrieve it from the save
   await page.getByRole("checkbox", { name: /Record chart activity/ }).uncheck();
   const wakeLock = page.getByRole("checkbox", { name: /Keep screen awake/ });
   await wakeLock.uncheck();
-  page.once("dialog", dialog => dialog.accept());
-  await page.getByRole("button", { name: /Start rehearsal/ }).click();
+  const start=page.getByRole("button", { name: /Start rehearsal/ });
+  await expect(start).toBeDisabled();
+  await page.getByRole("checkbox",{name:/Everyone agrees to record/}).check();
+  await expect(start).toBeEnabled();
+  page.once("dialog",async dialog=>{await dialog.dismiss();throw new Error("Start should not open a browser confirmation");});
+  await start.click();
   await expect(marker).toBeVisible();
+  await perform.getByRole("button", { name: "Pause", exact: true }).click();
+  await expect(marker).toBeDisabled();
+  const stopWhilePaused=perform.getByRole("button",{name:"Stop & save",exact:true});
+  await expect(stopWhilePaused).toBeEnabled();
+  const resume=perform.getByRole("button",{name:"Resume",exact:true});
+  await expect(resume).toBeVisible();
+  await page.waitForTimeout(1300); // Intentionally create a gap to check audio time versus wall time.
+  await resume.click();
+  await expect(marker).toBeEnabled();
   await marker.click();
   await expect(perform.getByRole("status").filter({ hasText: "Spot marked" })).toBeVisible();
   await expect(perform.getByText("Play this part", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Rehearsal recorder" }).click();
-  await page.getByRole("button", { name: "Stop & save" }).click();
+  await perform.getByRole("button", { name: "Stop & save" }).click();
   await expect(page.getByRole("button", { name: "Export activity log" })).toBeVisible();
+  await expect(perform.getByRole("button",{name:"New take",exact:true})).toBeVisible();
   await expect(marker).toHaveCount(0);
+  await expect(start).toBeDisabled();
   const events = await page.evaluate(() => new Promise<Array<Record<string, unknown>>>((resolve, reject) => {
     const db = indexedDB.open("charts-rehearsal-v1");
     db.onerror = () => reject(db.error);
@@ -65,6 +81,14 @@ test("mark a chart section with one tap in Perform and retrieve it from the save
     };
   }));
   expect(events.map(event => event.kind)).toEqual(["marker", "stop"]);
+  const newest=events[1];
+  expect(Number(newest.wallTime)-Number(events[0].wallTime)).toBeLessThan(3000);
+  const timing=await page.evaluate(()=>new Promise<number>((resolve,reject)=>{
+    const db=indexedDB.open("charts-rehearsal-v1");db.onerror=()=>reject(db.error);
+    db.onsuccess=()=>{const q=db.result.transaction("sessions").objectStore("sessions").getAll();
+      q.onsuccess=()=>{db.result.close();resolve(q.result[0].startedAt);};q.onerror=()=>reject(q.error);};
+  }));
+  expect(Number(newest.wallTime)-timing-Number(newest.elapsedMs)).toBeGreaterThanOrEqual(1100);
   expect(events[0]).toMatchObject({
     chartId: "take-chart", title: "Rehearsal marker test", sectionId: "verse-id", sectionLabel: "Verse 1",
     elapsedMs: expect.any(Number),

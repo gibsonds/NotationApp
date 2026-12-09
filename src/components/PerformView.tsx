@@ -3,8 +3,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { songbookScopeIsCurrent, songbookStorageKey } from "@/lib/songbook-storage";
 import { readPerformSetlist } from "@/lib/perform-setlist";
-import type { RehearsalMarker } from "@/lib/rehearsal-recording";
+import type { RehearsalMarker, RehearsalPerformControls } from "@/lib/rehearsal-recording";
 import PerformRehearsalMarker from "@/components/PerformRehearsalMarker";
+import PerformRehearsalNotes from "@/components/PerformRehearsalNotes";
+import { readPerformRehearsalSection, type RehearsalChartDestination } from "@/lib/rehearsal-chart-jump";
 import type { Score } from "@/lib/schema";
 import ChordChartView from "@/components/ChordChartView";
 import PaginatedPerformChart from "@/components/PaginatedPerformChart";
@@ -72,6 +74,9 @@ interface PerformViewProps {
   onExit: () => void;
   onOpenMySongs?: () => void;
   onMarkRehearsalSpot?: RehearsalMarker | null;
+  rehearsalControls?: RehearsalPerformControls | null;
+  rehearsalDestination?: RehearsalChartDestination;
+  rehearsalBookId?: string;
 }
 
 /**
@@ -80,7 +85,7 @@ interface PerformViewProps {
  * size, leading, and kerning live (persisted globally to localStorage).
  * Esc or the Done button returns to edit mode.
  */
-export default function PerformView({ score, onExit, onOpenMySongs, onMarkRehearsalSpot }: PerformViewProps) {
+export default function PerformView({ score, onExit, onOpenMySongs, onMarkRehearsalSpot, rehearsalControls, rehearsalDestination, rehearsalBookId }: PerformViewProps) {
   const [prefs, setPrefs] = useState<PerformPrefs>(loadPrefs);
   const setScore = useScoreStore(s => s.setScore);
   const setUIState = useScoreStore(s => s.setUIState);
@@ -92,6 +97,10 @@ export default function PerformView({ score, onExit, onOpenMySongs, onMarkRehear
   // position, same chrome — so the user can drop a note where they're
   // already looking on the chart.
   const annotationMode = useScoreStore(s => s.uiState.annotationMode);
+  const notesHidden = useScoreStore(s => !s.uiState.annotationFilters.showPersonal || s.uiState.annotationFilters.hideInPerformance);
+  const chartKey=currentSongId||score.id;
+  const showRehearsalDestination=rehearsalDestination?.chartId===chartKey ? rehearsalDestination : undefined;
+  const jumpedToRehearsalSection=useRef(false);
   // 1-col scrolls the outer container vertically; 2-col scrolls the
   // PaginatedPerformChart's inner pages strip horizontally. They live in
   // different DOM nodes so we need separate refs.
@@ -625,11 +634,41 @@ export default function PerformView({ score, onExit, onOpenMySongs, onMarkRehear
     ));
   };
 
+  useEffect(()=>{
+    // The two-column renderer measures then paginates, so the section
+    // may take a few frames to mount. A short bounded retry never guesses.
+    if (jumpedToRehearsalSection.current || !showRehearsalDestination?.sectionId || overview) return;
+    let handle=0, tries=0;
+    const sectionId=showRehearsalDestination.sectionId;
+    const jump=()=>{
+      const container=prefs.columns===2?horizScrollRef.current:scrollRef.current;
+      const section=container && [...container.querySelectorAll<HTMLElement>("[data-rehearsal-section]")]
+        .find(el=>el.dataset.rehearsalSection===sectionId);
+      if(!container||!section) {
+        if(++tries<25)handle=requestAnimationFrame(jump);
+        return;
+      }
+      jumpedToRehearsalSection.current=true;
+      const frame=container.getBoundingClientRect();
+      if(prefs.columns===2) {
+        const page=section.closest<HTMLElement>("[data-rehearsal-page]");
+        if(page)container.scrollTo({left:container.scrollLeft+page.getBoundingClientRect().left-frame.left,behavior:"instant"});
+      } else {
+        container.scrollTo({top:container.scrollTop+section.getBoundingClientRect().top-frame.top-12,behavior:"instant"});
+      }
+      section.animate?.([{outline:"2px solid #c4b5fd",outlineOffset:"3px"},{outline:"2px solid transparent",outlineOffset:"3px"}],{duration:1500});
+    };
+    handle=requestAnimationFrame(jump);
+    return ()=>cancelAnimationFrame(handle);
+  },[overview,prefs.columns,showRehearsalDestination]);
+
   return (
     <div
       className="fixed inset-0 z-50 bg-[#0f0f1f] text-gray-100"
       style={wrapperVars}
     >
+      <PerformRehearsalNotes chartId={chartKey} title={score.title} bookId={rehearsalBookId}
+        sections={new Map(score.sections.map(s=>[s.id,s.label]))} hidden={notesHidden} destination={showRehearsalDestination}>
       {/* 1-col: vertical scroll, ChordChartView reused.
           2-col: PaginatedPerformChart owns layout (Quark-style pages).
           The relative inner wrapper sizes to content so AnnotationLayer's
@@ -648,6 +687,7 @@ export default function PerformView({ score, onExit, onOpenMySongs, onMarkRehear
         {prefs.columns === 1 ? (
         <div
           ref={scrollRef}
+          data-rehearsal-perform-scroll="vertical"
           className="absolute inset-0 overflow-auto pt-2 pb-16"
         >
           {/* No top spacer — user wants the chord chart to start at
@@ -682,33 +722,18 @@ export default function PerformView({ score, onExit, onOpenMySongs, onMarkRehear
         </div>
       )}
 
-      {onMarkRehearsalSpot && <PerformRehearsalMarker onMark={() => {
+      {rehearsalControls && <PerformRehearsalMarker controls={rehearsalControls} onMark={() => {
+        if(!onMarkRehearsalSpot)return Promise.resolve(false);
         // In bar-tracked single-column mode use the current musical section.
         // Otherwise use the section near the reading position as a hint.
         const container = prefs.columns === 2 ? horizScrollRef.current : scrollRef.current;
         const bar = prefs.columns === 1 && autoScroll && activeBarIdx !== null ? barInventory[activeBarIdx] : null;
-        let sectionId = bar?.sectionId;
-        if (!overview && !sectionId && container) {
-          const frame = container.getBoundingClientRect();
-          const x = frame.left + frame.width / 4;
-          const y = frame.top + frame.height / 3;
-          let nearest = Infinity;
-          for (const node of container.querySelectorAll<HTMLElement>("[data-rehearsal-section]")) {
-            const box = node.getBoundingClientRect();
-            if (box.bottom <= frame.top || box.top >= frame.bottom ||
-                box.right <= frame.left || box.left >= frame.right) continue;
-            const vertical = Math.max(box.top - y, y - box.bottom, 0);
-            const horizontal = Math.max(box.left - x, x - box.right, 0);
-            const distance = vertical + 2 * horizontal;
-            if (distance < nearest) {
-              nearest = distance;
-              sectionId = node.dataset.rehearsalSection;
-            }
-          }
-        }
+        const sectionId=bar?.sectionId??(container ? readPerformRehearsalSection(container)?.sectionId : undefined);
         const section = !overview && score.sections.find(s => s.id === sectionId);
         return onMarkRehearsalSpot(section ? {sectionId: section.id, sectionLabel: section.label} : undefined);
       }} />}
+
+      </PerformRehearsalNotes>
 
       {/* Riff peek card. Mounted once for BOTH column layouts — it's
           position:fixed, so it neither reflows the chart nor cares where in

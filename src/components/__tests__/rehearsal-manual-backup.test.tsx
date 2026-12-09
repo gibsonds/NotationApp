@@ -58,6 +58,9 @@ it("does not disable starting a new take while a completed take uploads",async()
   await open();
   await act(async()=>button("Back up now")!.click());
   expect(host.textContent).toContain("Uploading");
+  expect(button("● Start rehearsal")?.disabled).toBe(true);
+  const consent=[...host.querySelectorAll("label")].find(label=>label.textContent?.includes("Everyone agrees to record"))!.querySelector("input")!;
+  await act(async()=>consent.click());
   expect(button("● Start rehearsal")?.disabled).toBe(false);
   await act(async()=>finish());
 });
