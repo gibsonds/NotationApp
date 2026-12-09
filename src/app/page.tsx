@@ -27,6 +27,7 @@ import JoinSongbookModal from "@/components/JoinSongbookModal";
 import PerformView from "@/components/PerformView";
 import RehearsalRecorder from "@/components/RehearsalRecorder";
 import type { RehearsalMarker } from "@/lib/rehearsal-recording";
+import { rehearsalChartOwner, rehearsalChartTarget, subscribeRehearsalChartJump, type RehearsalChartDestination } from "@/lib/rehearsal-chart-jump";
 import PersistFailureBanner from "@/components/PersistFailureBanner";
 import FeedbackModal from "@/components/FeedbackModal";
 import { CLOUD_ENABLED, getDeviceId, setDeviceId, cloudPutSong, syncSongbook, enqueueOffline } from "@/lib/song-cloud";
@@ -129,6 +130,25 @@ export default function Home() {
   const [inviteAuthReady, setInviteAuthReady] = useState(false);
   const [inviteError, setInviteError] = useState("");
   const inviteAuth = useSyncExternalStore(subscribeAuth, getAuthSnapshot, getAuthSnapshot);
+  const [rehearsalDestination,setRehearsalDestination]=useState<RehearsalChartDestination>();
+  const rehearsalJumpCount=useRef(0);
+  useEffect(()=>subscribeRehearsalChartJump(request=>{
+    if (rehearsalChartOwner(request.bookId)!==request.owner) {
+      return {ok:false,message:"That recording points to a chart in another songbook. Open that songbook, then try again."};
+    }
+    const store=useScoreStore.getState();
+    const target=rehearsalChartTarget(request.chartId,getSongs(),{chartId:store.uiState.currentSongId,score:store.score});
+    if (!target?.score.sections?.length) {
+      return {ok:false,message:"That chart isn’t available in this songbook on this device."};
+    }
+    const section=target.score.sections.find(s=>s.id===request.sectionId);
+    // No label/pixel fallback: open the whole chart if the recorded section
+    // no longer exists. A label can repeat or change between versions.
+    if (!target.alreadyOpen) store.setScore(target.score);
+    store.setUIState({...(target.alreadyOpen ? {} : {currentSongId:target.id}),performMode:true,annotationMode:false,activeSetId:null});
+    setRehearsalDestination({...request,chartId:target.id,sectionId:section?.id,sectionLabel:section?.label,nonce:++rehearsalJumpCount.current});
+    return {ok:true};
+  }),[]);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [editTraceOpen, setEditTraceOpen] = useState(false);
   const editTraceRecording = useSyncExternalStore(subscribeEditTrace, isEditTraceRecording, editTraceServerSnapshot);
@@ -1735,8 +1755,11 @@ export default function Home() {
       {/* Perform view — full-screen overlay, chord-chart only */}
       {uiState.performMode && score?.sections && score.sections.length > 0 && (
         <PerformView
+          key={rehearsalDestination?.nonce??0}
           score={score}
-          onExit={() => setUIState({ performMode: false, annotationMode: false })}
+          onExit={() => {setRehearsalDestination(undefined);setUIState({ performMode: false, annotationMode: false });}}
+          rehearsalDestination={rehearsalDestination}
+          rehearsalBookId={inviteAuth.activeSongbookId??undefined}
           onOpenMySongs={() => setMySongsOpen(true)}
           onMarkRehearsalSpot={rehearsalMarker}
         />

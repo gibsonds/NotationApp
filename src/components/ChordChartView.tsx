@@ -1,5 +1,7 @@
 "use client";
 
+import { PerformSectionRehearsalNotes } from "@/components/PerformRehearsalNotes";
+
 import { Fragment, useState, useRef, useEffect, useMemo } from "react";
 import { Score, ChordChartSection, ScorePatch, Riff } from "@/lib/schema";
 import { RiffChipRow } from "@/components/RiffChip";
@@ -243,7 +245,8 @@ function SectionBlock({
   );
 
   return (
-    <section className={sectionClass} data-rehearsal-section={performMode ? section.id : undefined}>
+    <section className={sectionClass} data-rehearsal-section={performMode ? section.id : undefined}
+      data-rehearsal-section-label={performMode ? section.label : undefined}>
       {labelPosition === "above" && header}
       {labelPosition === "left" && header}
       <div
@@ -261,6 +264,7 @@ function SectionBlock({
           letterSpacing: "var(--perf-letter-spacing, normal)",
         }}
       >
+        {performMode&&<PerformSectionRehearsalNotes sectionId={section.id} />}
         {section.lines.map((line, i) => {
           const isEditingThisLine =
             !!editing && editing.sectionId === section.id && editing.lineIdx === i;
