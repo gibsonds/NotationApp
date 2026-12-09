@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { songbookScopeIsCurrent, songbookStorageKey } from "@/lib/songbook-storage";
 import { readPerformSetlist } from "@/lib/perform-setlist";
-import type { RehearsalMarker } from "@/lib/rehearsal-recording";
+import type { RehearsalMarker, RehearsalPerformControls } from "@/lib/rehearsal-recording";
 import PerformRehearsalMarker from "@/components/PerformRehearsalMarker";
 import PerformRehearsalNotes from "@/components/PerformRehearsalNotes";
 import { readPerformRehearsalSection, type RehearsalChartDestination } from "@/lib/rehearsal-chart-jump";
@@ -74,6 +74,7 @@ interface PerformViewProps {
   onExit: () => void;
   onOpenMySongs?: () => void;
   onMarkRehearsalSpot?: RehearsalMarker | null;
+  rehearsalControls?: RehearsalPerformControls | null;
   rehearsalDestination?: RehearsalChartDestination;
   rehearsalBookId?: string;
 }
@@ -84,7 +85,7 @@ interface PerformViewProps {
  * size, leading, and kerning live (persisted globally to localStorage).
  * Esc or the Done button returns to edit mode.
  */
-export default function PerformView({ score, onExit, onOpenMySongs, onMarkRehearsalSpot, rehearsalDestination, rehearsalBookId }: PerformViewProps) {
+export default function PerformView({ score, onExit, onOpenMySongs, onMarkRehearsalSpot, rehearsalControls, rehearsalDestination, rehearsalBookId }: PerformViewProps) {
   const [prefs, setPrefs] = useState<PerformPrefs>(loadPrefs);
   const setScore = useScoreStore(s => s.setScore);
   const setUIState = useScoreStore(s => s.setUIState);
@@ -721,7 +722,8 @@ export default function PerformView({ score, onExit, onOpenMySongs, onMarkRehear
         </div>
       )}
 
-      {onMarkRehearsalSpot && <PerformRehearsalMarker onMark={() => {
+      {rehearsalControls && <PerformRehearsalMarker controls={rehearsalControls} onMark={() => {
+        if(!onMarkRehearsalSpot)return Promise.resolve(false);
         // In bar-tracked single-column mode use the current musical section.
         // Otherwise use the section near the reading position as a hint.
         const container = prefs.columns === 2 ? horizScrollRef.current : scrollRef.current;

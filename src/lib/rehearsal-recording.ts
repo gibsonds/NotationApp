@@ -30,6 +30,12 @@ export interface RehearsalEvent {
   hidden?: boolean;
 }
 export type RehearsalMarker = (section?: Pick<RehearsalEvent,"sectionId"|"sectionLabel">) => Promise<boolean>;
+export type RehearsalPerformControls = {
+  phase: "recording"|"paused"|"stopping"|"saved";
+  togglePause:()=>void;
+  stop:()=>void;
+  newTake:()=>void;
+};
 interface AudioChunk { sessionId: string; index: number; blob: Blob | ArrayBuffer }
 
 export const MAX_REHEARSAL_BYTES = 512 * 1024 * 1024;

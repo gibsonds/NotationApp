@@ -26,7 +26,7 @@ import ApiKeyModal from "@/components/ApiKeyModal";
 import JoinSongbookModal from "@/components/JoinSongbookModal";
 import PerformView from "@/components/PerformView";
 import RehearsalRecorder from "@/components/RehearsalRecorder";
-import type { RehearsalMarker } from "@/lib/rehearsal-recording";
+import type { RehearsalMarker, RehearsalPerformControls } from "@/lib/rehearsal-recording";
 import { rehearsalChartOwner, rehearsalChartTarget, subscribeRehearsalChartJump, type RehearsalChartDestination } from "@/lib/rehearsal-chart-jump";
 import PersistFailureBanner from "@/components/PersistFailureBanner";
 import FeedbackModal from "@/components/FeedbackModal";
@@ -101,6 +101,7 @@ export default function Home() {
   const onRehearsalMarkerReady = useCallback((marker: RehearsalMarker | null) => {
     setRehearsalMarker(() => marker);
   }, []);
+  const [rehearsalControls,setRehearsalControls]=useState<RehearsalPerformControls|null>(null);
   const [zoom, setZoom] = useState(1.0);
   const [playing, setPlaying] = useState(false);
   const [playbackPrefs, setPlaybackPrefs] = useState<PlaybackPrefs>(() => loadPlaybackPrefs());
@@ -1762,6 +1763,7 @@ export default function Home() {
           rehearsalBookId={inviteAuth.activeSongbookId??undefined}
           onOpenMySongs={() => setMySongsOpen(true)}
           onMarkRehearsalSpot={rehearsalMarker}
+          rehearsalControls={rehearsalControls}
         />
       )}
 
@@ -1866,7 +1868,7 @@ export default function Home() {
           onClick={() => setEditTraceOpen(true)}>Recording edit trace</button>
       )}
       {editTraceOpen && <EditTraceDialog onClose={() => setEditTraceOpen(false)} />}
-      <RehearsalRecorder onMarkerReady={onRehearsalMarkerReady} />
+      <RehearsalRecorder onMarkerReady={onRehearsalMarkerReady} onControlsReady={setRehearsalControls} />
       <DebugOverlay />
     </div>
   );
