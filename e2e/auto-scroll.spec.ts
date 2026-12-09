@@ -148,7 +148,7 @@ async function probeActiveBar(page: Page): Promise<OverlayProbe> {
     );
     if (!overlay) return { found: false };
     const rect = overlay.getBoundingClientRect();
-    const lineWrapper = overlay.parentElement;
+    const lineWrapper = overlay.closest<HTMLElement>("[data-bar-line]");
     const activeLineKey = lineWrapper?.getAttribute("data-bar-line") ?? undefined;
     // Walk up to find the nearest scrollable ancestor.
     let scrollContainer: HTMLElement | null = lineWrapper;
@@ -183,10 +183,8 @@ async function probeActiveBar(page: Page): Promise<OverlayProbe> {
 test.describe("Auto-scroll regression: active bar stays in viewport", () => {
   test("active bar visible throughout playthrough of intro + verse + chorus", async ({ page }) => {
     await seedScoreAndEnterPerform(page);
-    // The play button lives in PerformView's auto-scroll toolbar. Its
-    // accessible label flips between "Start auto-scroll" and
-    // "Pause auto-scroll".
-    await page.locator('button[aria-label="Start auto-scroll"]').click();
+    // Start with the always-visible transport, not the Display panel.
+    await page.locator('button[aria-label="Continue auto-scroll"]').click();
 
     // Sample every 250ms for 12 seconds — covers ~24 bars at 240 BPM,
     // enough to traverse intro (8 bars), verse (8 bars), and into
@@ -228,7 +226,7 @@ test.describe("Auto-scroll regression: active bar stays in viewport", () => {
 
   test("active bar viewport position stays near 1/3-from-top once scroll engages", async ({ page }) => {
     await seedScoreAndEnterPerform(page);
-    await page.locator('button[aria-label="Start auto-scroll"]').click();
+    await page.locator('button[aria-label="Continue auto-scroll"]').click();
 
     // After 4 seconds (~8 bars at 240 BPM), scroll should have engaged
     // and the active line should be at roughly viewport/3 from top.
@@ -277,7 +275,7 @@ const WIDE_LINE_CHART = {
 test.describe("Auto-scroll: pause / continue transport", () => {
   test("Pause then Continue resumes from the SAME line, not from intro-0", async ({ page }) => {
     await seedScoreAndEnterPerform(page);
-    await page.locator('button[aria-label="Start auto-scroll"]').click();
+    await page.locator('button[aria-label="Continue auto-scroll"]').click();
 
     // Play long enough that the active bar has clearly moved off intro-0
     // (at 240 BPM and 4 bars in intro-0, ~4 seconds covers that line).
@@ -344,7 +342,7 @@ test.describe("Auto-scroll: pause / continue transport", () => {
     // Fix (PR #145): rescale elapsed inversely with tempo ratio at
     // change time. Musical position (consumed beats) is preserved.
     await seedScoreAndEnterPerform(page);
-    await page.locator('button[aria-label="Start auto-scroll"]').click();
+    await page.locator('button[aria-label="Continue auto-scroll"]').click();
 
     // Settle into intro-1 (~4s past intro-0 at 240 BPM 4/4).
     await page.waitForTimeout(4500);
@@ -356,6 +354,7 @@ test.describe("Auto-scroll: pause / continue transport", () => {
     // tempo moves 240 → 250 across these clicks. With rescaling, each
     // click reshifts elapsed so the bar index stays put. Without it,
     // floor(elapsed * newTempo / 60 / 4) could tip across a boundary.
+    await page.getByRole("button", { name: "Display", exact: true }).click();
     const faster = page.locator('button[aria-label="Faster tempo"]');
     for (let i = 0; i < 5; i++) await faster.click();
 
@@ -382,7 +381,7 @@ test.describe("Auto-scroll: pause / continue transport", () => {
     // Short chart (6 bars at 240 BPM ≈ 6s) so end-of-song fires inside
     // the per-test 30s timeout with room to verify the reset.
     await seedScoreAndEnterPerform(page, SHORT_CHORD_CHART);
-    await page.locator('button[aria-label="Start auto-scroll"]').click();
+    await page.locator('button[aria-label="Continue auto-scroll"]').click();
 
     // Let the song finish. The step() loop calls setAutoScroll(false) +
     // resets elapsed when activeBarFromElapsed returns null past end.
@@ -396,12 +395,11 @@ test.describe("Auto-scroll: pause / continue transport", () => {
     // Tap Continue. End-of-song reset means elapsed is back at 0, so
     // the active bar should be on the first line (v-0).
     await continueBtn.click();
-    await page.waitForTimeout(300);
-    const afterRestart = await probeActiveBar(page);
-    expect(
-      afterRestart.activeLineKey,
-      `Continue after end-of-song should restart from v-0, got ${afterRestart.activeLineKey}`,
-    ).toBe("v-0");
+    await expect.poll(async () => (await probeActiveBar(page)).activeLineKey, {
+      message: "Continue after end-of-song should restart from v-0",
+      timeout: 2000,
+      intervals: [50, 100, 100],
+    }).toBe("v-0");
   });
 });
 
@@ -414,7 +412,9 @@ test.describe("Auto-scroll: 2-col line wrap", () => {
     await seedScoreAndEnterPerform(page, WIDE_LINE_CHART);
 
     // Switch to 2-col mode — the toolbar's column-toggle button.
+    await page.getByRole("button", { name: "Display", exact: true }).click();
     await page.locator('button[aria-label="Toggle columns"]').click();
+    await page.getByRole("button", { name: "Display", exact: true }).click();
     // PaginatedPerformChart re-measures + re-paginates on column change;
     // give layout a beat to settle before sampling DOM.
     await page.waitForTimeout(400);
