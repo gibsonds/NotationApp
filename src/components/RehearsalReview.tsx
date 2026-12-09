@@ -18,11 +18,13 @@ export default function RehearsalReview({session,close}:{session:RehearsalSessio
   useEffect(()=>{
     let active=true, url="";
     const generation=++loadId.current;
-    setSrc("");setEvents([]);setDuration(0);setLoadedAudio(null);setProblem("");setPulse({});setBusy(false);setNotes([]);
+    queueMicrotask(()=>{
+    if(!active)return;
     try {
       const raw:unknown=JSON.parse(localStorage.getItem(noteKey)??"[]");
       if(Array.isArray(raw)) setNotes(raw.filter((n):n is ReviewNote=>n && Number.isFinite(n.atMs) && categories.includes(n.category) && typeof n.text==="string").slice(0,150));
     } catch { /* Missing or invalid local notes should not block audio. */ }
+    });
     void readEventLog(session.owner,session.id).then(b=>b.text()).then(json=>{
       if(active&&loadId.current===generation){const log=JSON.parse(json);setEvents(Array.isArray(log.events)?log.events:[]);}
     }).catch(()=>{if(active)setProblem("The chart activity log couldn’t be read.");});
