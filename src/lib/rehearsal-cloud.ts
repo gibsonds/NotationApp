@@ -42,8 +42,8 @@ async function upload(session:RehearsalSession,kind:"audio"|"events",blob:Blob) 
   const checked=await grant(session,kind,blob,true);
   if (!checked.saved) throw new Error("Cloud backup could not be verified. Local audio is retained.");
 }
-export async function backupRehearsal(session:RehearsalSession):Promise<void> {
-  if(!REHEARSAL_CLOUD_ENABLED || !session.autoBackup || session.state==="recording" || !session.bytes) return;
+export async function backupRehearsal(session:RehearsalSession, mode: "auto" | "manual" = "auto"):Promise<void> {
+  if(!REHEARSAL_CLOUD_ENABLED || (mode==="auto" && !session.autoBackup) || session.state==="recording" || session.cloud==="saved" || !session.bytes) return;
   assertOwner(session.owner);
   await upload(session,"audio",await readAudio(session.owner,session.id));
   await upload(session,"events",await readEventLog(session.owner,session.id));
