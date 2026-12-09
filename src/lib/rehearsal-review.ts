@@ -2,7 +2,7 @@ import type { RehearsalEvent } from "./rehearsal-recording";
 
 export type ReviewSpan = { startMs: number; endMs: number; title: string; chartId?: string; bookId?: string; setlist?: boolean };
 export type ReviewNote = { atMs: number; category: "Change" | "Work on" | "App feedback"; text: string };
-type RecordedEvent = Pick<RehearsalEvent,"seq"|"kind"|"elapsedMs"|"chartId"|"title"|"bookId">;
+type RecordedEvent = Pick<RehearsalEvent,"seq"|"kind"|"elapsedMs"|"chartId"|"title"|"bookId"|"sectionLabel">;
 
 // Navigation establishes what was visible, not what was actually played.
 // Prefer the second event when the store updates the chart and ID in sequence.
