@@ -386,6 +386,8 @@ export function getActiveSongbookId(): string | null {
   }
 }
 
+export const BeforeSongbookSwitchEvent = "notation-before-songbook-switch";
+
 export function setActiveSongbook(id: string, reload = true, options: { reopenMySongs?: boolean } = {}): void {
   if (reload && !snapshot.memberships.some(m => m.songbookId === id)) {
     throw new Error("You do not belong to that songbook.");
@@ -394,6 +396,9 @@ export function setActiveSongbook(id: string, reload = true, options: { reopenMy
     throw new Error("Wait for your account to finish signing in, then choose a songbook.");
   }
   const sameBook = reload && id === snapshot.activeSongbookId;
+  if (reload && !sameBook && !window.dispatchEvent(new Event(BeforeSongbookSwitchEvent, { cancelable: true }))) {
+    throw new Error("Stop and save the rehearsal recording before switching songbooks.");
+  }
   if (reload) clearSongBrowserIntent();
   const preferenceKey = reload && snapshot.verifiedAccount ? songbookPreferenceKey(snapshot.verifiedAccount.sub) : null;
   const previousPreference = preferenceKey ? storageMarker(preferenceKey) : null;

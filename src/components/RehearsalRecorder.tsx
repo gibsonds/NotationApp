@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AUTH_ENABLED, getSnapshot, subscribe } from "@/lib/auth";
+import { AUTH_ENABLED, BeforeSongbookSwitchEvent, getSnapshot, subscribe } from "@/lib/auth";
 import { songbookScopeIsCurrent } from "@/lib/songbook-storage";
 import { useScoreStore } from "@/store/score-store";
 import { appendChunk, appendEvent, chooseRecordingMime, elapsedLabel, listRehearsals,
@@ -122,6 +122,17 @@ export default function RehearsalRecorder() {
     return ()=>window.removeEventListener("online",online);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[owner]);
+  useEffect(()=>{
+    const preserveRecording=(event:Event)=>{
+      if(starting.current || active.current) {
+        event.preventDefault();
+        setOpen(true);
+        setError("Stop and save this take before switching songbooks.");
+      }
+    };
+    window.addEventListener(BeforeSongbookSwitchEvent,preserveRecording);
+    return ()=>window.removeEventListener(BeforeSongbookSwitchEvent,preserveRecording);
+  },[]);
   useEffect(()=>{
     if(phase!=="recording" && phase!=="stopping") return;
     const t=window.setInterval(()=>{if(active.current)setElapsed(performance.now()-active.current.origin);},500);
