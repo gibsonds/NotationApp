@@ -10,6 +10,7 @@ import { loadPlaybackPrefs, savePlaybackPrefs, type PlaybackPrefs } from "@/lib/
 import PromptPanel from "@/components/PromptPanel";
 import PropertiesPanel from "@/components/PropertiesPanel";
 import MenuBar from "@/components/MenuBar";
+import ChartAIExchangeDialog from "@/components/ChartAIExchangeDialog";
 import MidiKeyboard from "@/components/MidiKeyboard";
 import LyricEntryBar from "@/components/LyricEntryBar";
 import NoteContextMenu from "@/components/NoteContextMenu";
@@ -125,6 +126,7 @@ export default function Home() {
   const [autosaveDialogOpen, setAutosaveDialogOpen] = useState(false);
   const [pasteLyricsOpen, setPasteLyricsOpen] = useState(false);
   const [mySongsOpen, setMySongsOpen] = useState(false);
+  const [aiExchangeOpen, setAiExchangeOpen] = useState(false);
   const resumeSongBrowser = useRef<SongBrowserIntent | null | undefined>(undefined);
   const [inviteChecked, setInviteChecked] = useState(!AUTH_ENABLED);
   const [inviteToken, setInviteToken] = useState("");
@@ -1168,10 +1170,13 @@ export default function Home() {
           onPasteLyrics={() => setPasteLyricsOpen(true)}
           onMySongs={() => setMySongsOpen(true)}
           onEditTrace={() => setEditTraceOpen(true)}
+          onAiExchange={AUTH_ENABLED && CLOUD_ENABLED && inviteAuth.verifiedAccount ? () => setAiExchangeOpen(true) : undefined}
           onSendFeedback={() => setFeedbackOpen(true)}
           onApiKeys={() => setApiKeysOpen(true)}
         />
       </div>
+
+      {aiExchangeOpen && <ChartAIExchangeDialog onClose={() => setAiExchangeOpen(false)} />}
 
       <div className="flex flex-1 overflow-hidden print-full">
         {/* Left sidebar: AI + Properties drawers (collapsible) */}

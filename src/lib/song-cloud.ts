@@ -220,6 +220,9 @@ export async function cloudPutSong(s: {
    *  so the caller can run resolution. Omit to force last-write-wins (e.g.
    *  the conflict modal's "keep mine" path). */
   expectedVersion?: string;
+  /** Refuse to recreate a missing chart or write after membership/version changes. */
+  atomicCompare?: boolean;
+  expectedSubject?: string;
 }): Promise<SongDTO> {
   const body = JSON.stringify({
     title: s.title,
@@ -227,13 +230,17 @@ export async function cloudPutSong(s: {
     savedAt: s.savedAt,
     folder: s.folder ?? null,
     ...(s.expectedVersion !== undefined && { expectedVersion: s.expectedVersion }),
+    ...(s.atomicCompare && { expectedSubject: s.expectedSubject }),
   });
   if (body.length > MAX_PAYLOAD) {
     throw new TerminalCloudError(
       `song too large for cloud (${(body.length / 1024).toFixed(0)} KB; cap ${MAX_PAYLOAD / 1024} KB)`
     );
   }
-  const res = await apiFetch(`/songs/${encodeURIComponent(s.id)}`, {
+  // Reserved suffix fails closed against older servers, even when no chart
+  // exists. Those servers reject this as an invalid song identifier.
+  const action = s.atomicCompare ? "!apply-ai-draft-v1" : "";
+  const res = await apiFetch(`/songs/${encodeURIComponent(s.id)}${action}`, {
     method: "PUT",
     body,
   });
