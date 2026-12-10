@@ -9,6 +9,7 @@ import { RequestError } from "./security";
 
 const MAX_AUDIO_BYTES=512*1024*1024;
 const MAX_LOG_BYTES=8*1024*1024;
+const MAX_REVIEW_BYTES=256*1024;
 const extensions:Record<string,string>={"audio/mp4":"m4a","audio/webm":"webm","audio/ogg":"ogg","audio/wav":"wav","audio/mpeg":"mp3","audio/aac":"aac","audio/x-m4a":"m4a"};
 export interface BackupSpec { kind:"audio"|"events"; bytes:number; mimeType:string; filename:string; verifyOnly:boolean }
 
@@ -30,15 +31,55 @@ export function validateBackup(id:string,b:Record<string,unknown>):BackupSpec {
 export function recordingObjectKey(sub:string,id:string,spec:BackupSpec) {
   return "accounts/"+createHash("sha256").update(sub).digest("hex")+"/rehearsals/"+id.toLowerCase()+"/"+spec.filename;
 }
-export async function rehearsalBackup(sub:string,id:string,body:Record<string,unknown>) {
-  const spec=validateBackup(id,body);
+function rehearsalOrigin() {
   const bucket=process.env.REHEARSAL_BUCKET;
   const region=process.env.AWS_REGION??"us-east-1";
   if(!bucket||!/^notation-charts-rehearsals-[a-z0-9-]+$/.test(bucket)||!/^us-[a-z]+-\d+$/.test(region))
     throw new RequestError(503,"Recording backup is not configured.");
   const hostname=bucket+".s3."+region+".amazonaws.com";
-  const path="/"+recordingObjectKey(sub,id,spec);
   const signer=new SignatureV4({credentials:defaultProvider(),region,service:"s3",sha256:Sha256,uriEscapePath:false});
+  return {hostname,signer};
+}
+
+export async function readCombinedReview(sub:string,id:string,body:Record<string,unknown>) {
+  if(Object.keys(body).length!==1 || body.review!==true)
+    throw new RequestError(400,"Unexpected review field.");
+  const spec=validateBackup(id,{kind:"events",bytes:1,mimeType:"application/json"});
+  const {hostname,signer}=rehearsalOrigin();
+  const path="/"+recordingObjectKey(sub,id,spec);
+  const get=await signer.sign(new HttpRequest({method:"GET",protocol:"https:",hostname,path,headers:{host:hostname}}));
+  const res=await fetch("https://"+hostname+path,{method:"GET",headers:get.headers,redirect:"error",signal:AbortSignal.timeout(10000)});
+  const length=Number(res.headers.get("content-length"));
+  if(!res.ok || !res.body || !Number.isInteger(length) || length<=0 || length>MAX_REVIEW_BYTES) {
+    await res.body?.cancel();
+    throw new RequestError(404,"No combined report is available for this account.");
+  }
+  const reader=res.body.getReader();
+  const bytes=new Uint8Array(length);
+  let offset=0;
+  try {
+    for (;;) {
+      const chunk=await reader.read(); if(chunk.done)break;
+      if(offset+chunk.value.byteLength>length) throw new Error("invalid review size");
+      bytes.set(chunk.value,offset);offset+=chunk.value.byteLength;
+    }
+    if(offset!==length)throw new Error("invalid review length");
+  } finally { await reader.cancel(); }
+  let manifest:Record<string,unknown>;
+  try {manifest=JSON.parse(new TextDecoder().decode(bytes));}
+  catch {throw new RequestError(404,"No combined report is available for this account.");}
+  if(!manifest || manifest.format!=="charts-combined-review-v1" || manifest.id!==id.toLowerCase())
+    throw new RequestError(404,"No combined report is available for this account.");
+  const mediaPath="/"+recordingObjectKey(sub,id,{...spec,filename:"recording.m4a"});
+  const grant=await signer.presign(new HttpRequest({method:"GET",protocol:"https:",hostname,path:mediaPath,
+    query:{"response-cache-control":"private, no-store"},headers:{host:hostname}}),{expiresIn:600});
+  return {manifest,audioUrl:"https://"+hostname+mediaPath+"?"+buildQueryString(grant.query??{})};
+}
+
+export async function rehearsalBackup(sub:string,id:string,body:Record<string,unknown>) {
+  const spec=validateBackup(id,body);
+  const {hostname,signer}=rehearsalOrigin();
+  const path="/"+recordingObjectKey(sub,id,spec);
   const head=await signer.sign(new HttpRequest({method:"HEAD",protocol:"https:",hostname,path,headers:{host:hostname}}));
   const found=await fetch("https://"+hostname+path,{method:"HEAD",headers:head.headers,redirect:"error",signal:AbortSignal.timeout(10000)});
   if(found.ok) {

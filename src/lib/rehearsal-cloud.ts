@@ -2,6 +2,8 @@
 import { AUTH_ENABLED, COOKIE_SESSIONS, browserRequestHeaders, getAccessToken, getSnapshot } from "@/lib/auth";
 import { readAudio, readEventLog, putSession, type RehearsalSession } from "@/lib/rehearsal-recording";
 
+import {combinedReviewId,combinedReviewSchema,privateReviewAudioUrl} from "./rehearsal-combined";
+
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "";
 export const REHEARSAL_CLOUD_ENABLED = AUTH_ENABLED && !!API_BASE;
 function assertOwner(owner: string) {
@@ -49,4 +51,37 @@ export async function backupRehearsal(session:RehearsalSession, mode: "auto" | "
   await upload(session,"events",await readEventLog(session.owner,session.id));
   assertOwner(session.owner);
   await putSession({...session,cloud:"saved"});
+}
+
+export async function loadCombinedReview(owner:string,id:string,signal:AbortSignal) {
+  assertOwner(owner);
+  const token=await getAccessToken();
+  assertOwner(owner);
+  if(!token)throw new Error("Sign in to open this rehearsal report.");
+  const result=await fetch(API_BASE+"/rehearsals/"+encodeURIComponent(combinedReviewId.parse(id))+"/backup",{
+    method:"POST",cache:"no-store",signal,
+    headers:{"content-type":"application/json",...(COOKIE_SESSIONS?browserRequestHeaders():{authorization:"Bearer "+token})},
+    body:JSON.stringify({review:true})
+  });
+  assertOwner(owner);
+  if(!result.ok)throw new Error(result.status===401?"Sign in to open this rehearsal report.":"No combined rehearsal report was found for this account.");
+  const data=await result.json();
+  const manifest=combinedReviewSchema.parse(data.manifest);
+  if(manifest.id!==id.toLowerCase())throw new Error("The rehearsal report didn’t match the link.");
+  return {manifest,audioUrl:privateReviewAudioUrl(data.audioUrl,id)};
+}
+
+export async function loadCombinedAudio(owner:string,id:string,signal:AbortSignal) {
+  const {manifest,audioUrl}=await loadCombinedReview(owner,id,signal);
+  const result=await fetch(audioUrl,{credentials:"omit",redirect:"error",cache:"no-store",referrerPolicy:"no-referrer",signal});
+  assertOwner(owner);
+  if(!result.ok || Number(result.headers.get("content-length"))!==manifest.bytes) {
+    await result.body?.cancel();
+    throw new Error("The combined audio couldn’t be loaded.");
+  }
+  const audio=await result.blob();
+  assertOwner(owner);
+  if(audio.size!==manifest.bytes || audio.type!=="audio/mp4")
+    throw new Error("The combined audio didn’t match the report.");
+  return audio;
 }
