@@ -61,6 +61,7 @@ describe("combined review retrieval",()=>{
     expect(a.manifest.id).toBe(id);
     expect(new URL(a.audioUrl).pathname).not.toBe(new URL(b.audioUrl).pathname);
     expect(new URL(a.audioUrl).searchParams.get("X-Amz-Expires")).toBe("600");
+    expect(new URL(a.audioUrl).searchParams.get("x-amz-content-sha256")).toBe("UNSIGNED-PAYLOAD");
     expect(new URL(a.audioUrl).searchParams.get("response-cache-control")).toBe("private, no-store");
     expect(f.mock.calls[0][0]).toContain(recordingObjectKey("alice",id,validateBackup(id,{kind:"events",mimeType:"application/json",bytes:1})));
     await expect(readCombinedReview("alice",id,{review:true,key:"other"})).rejects.toThrow("Unexpected review field");
