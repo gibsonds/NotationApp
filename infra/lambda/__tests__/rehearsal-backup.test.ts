@@ -2,7 +2,7 @@ import {afterEach,describe,expect,it,vi} from "vitest";
 vi.mock("@aws-sdk/credential-provider-node",()=>({
   defaultProvider:()=>async()=>({accessKeyId:"TESTACCESSKEY",secretAccessKey:"test-secret-not-a-real-credential"}),
 }));
-import {rehearsalBackup,recordingObjectKey,validateBackup} from "../rehearsal-backup";
+import {readCombinedReview,rehearsalBackup,recordingObjectKey,validateBackup} from "../rehearsal-backup";
 const id="12345678-1234-1234-1234-123456789abc";
 const request={kind:"audio",bytes:144000000,mimeType:"audio/mp4"};
 afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
@@ -46,5 +46,32 @@ describe("private recording backups",()=>{
     await expect(rehearsalBackup("alice",id,{...request,bytes:2})).rejects.toThrow("different backup");
     f.mockResolvedValue(new Response(null,{status:404}));
     await expect(rehearsalBackup("alice",id,{...request,verifyOnly:true})).rejects.toThrow("not been verified");
+  });
+});
+
+describe("combined review retrieval",()=>{
+  it("signs only the caller’s report and audio, for ten minutes, with no-store",async()=>{
+    vi.stubEnv("REHEARSAL_BUCKET","notation-charts-rehearsals-test");
+    vi.stubEnv("AWS_REGION","us-east-1");
+    const body=JSON.stringify({id,format:"charts-combined-review-v1"});
+    const f=vi.fn().mockImplementation(async()=>new Response(body,{headers:{"content-length":String(body.length)}}));
+    vi.stubGlobal("fetch",f);
+    const a=await readCombinedReview("alice",id,{review:true});
+    const b=await readCombinedReview("bob",id,{review:true});
+    expect(a.manifest.id).toBe(id);
+    expect(new URL(a.audioUrl).pathname).not.toBe(new URL(b.audioUrl).pathname);
+    expect(new URL(a.audioUrl).searchParams.get("X-Amz-Expires")).toBe("600");
+    expect(new URL(a.audioUrl).searchParams.get("response-cache-control")).toBe("private, no-store");
+    expect(f.mock.calls[0][0]).toContain(recordingObjectKey("alice",id,validateBackup(id,{kind:"events",mimeType:"application/json",bytes:1})));
+    await expect(readCombinedReview("alice",id,{review:true,key:"other"})).rejects.toThrow("Unexpected review field");
+  });
+  it("does not sign an audio URL for absent or non-combined reports",async()=>{
+    vi.stubEnv("REHEARSAL_BUCKET","notation-charts-rehearsals-test");
+    vi.stubEnv("AWS_REGION","us-east-1");
+    const f=vi.fn().mockResolvedValue(new Response(null,{status:403}));
+    vi.stubGlobal("fetch",f);
+    await expect(readCombinedReview("alice",id,{review:true})).rejects.toThrow("No combined report");
+    f.mockImplementation(async()=>new Response('{"format":"charts-rehearsal-v1"}',{headers:{"content-length":"32"}}));
+    await expect(readCombinedReview("alice",id,{review:true})).rejects.toThrow();
   });
 });

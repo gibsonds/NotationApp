@@ -9,7 +9,10 @@ import { appendChunk, appendEvent, chooseRecordingMime, elapsedLabel, listRehear
   type RehearsalEvent, type RehearsalMarker, type RehearsalPerformControls, type RehearsalSession } from "@/lib/rehearsal-recording";
 import {readPerformRehearsalSection} from "@/lib/rehearsal-chart-jump";
 import RehearsalReview from "@/components/RehearsalReview";
-import { backupRehearsal, REHEARSAL_CLOUD_ENABLED } from "@/lib/rehearsal-cloud";
+import { backupRehearsal, loadCombinedReview, REHEARSAL_CLOUD_ENABLED } from "@/lib/rehearsal-cloud";
+
+import {combinedReviewId,pendingCombinedReview,type CombinedReview} from "@/lib/rehearsal-combined";
+type RehearsalView={session:RehearsalSession;atMs:number;combined?:CombinedReview};
 
 type Phase="idle"|"starting"|"recording"|"paused"|"stopping";
 type EventData=Omit<RehearsalEvent,"sessionId"|"seq"|"elapsedMs"|"wallTime">;
@@ -51,8 +54,8 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   const auth=useSyncExternalStore(subscribe,getSnapshot,getSnapshot);
   const owner=currentOwner();
   const [open,setOpen]=useState(false);
-  const [review,setReview]=useState<{session:RehearsalSession;atMs:number}|null>(null);
-  const [resumeReview,setResumeReview]=useState<{session:RehearsalSession;atMs:number}|null>(null);
+  const [review,setReview]=useState<RehearsalView|null>(null);
+  const [resumeReview,setResumeReview]=useState<RehearsalView|null>(null);
   const [phase,setPhase]=useState<Phase>("idle");
   const [elapsed,setElapsed]=useState(0);
   const [savedThisSession,setSavedThisSession]=useState(false);
@@ -64,6 +67,47 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   const [logActivity,setLogActivity]=useState(true);
   const [keepAwake,setKeepAwake]=useState(true);
   const active=useRef<Active|null>(null);
+  const [combinedBusy,setCombinedBusy]=useState(false);
+  const [recentCombined,setRecentCombined]=useState("");
+  const [linkId,setLinkId]=useState("");
+  const combinedRequest=useRef<AbortController|null>(null);
+  const openCombined=useCallback(async(account:string,id:string)=>{
+    if(active.current||starting.current||account!==currentOwner())return;
+    combinedRequest.current?.abort();
+    const request=new AbortController();
+    combinedRequest.current=request;
+    setOpen(true);setError("");setCombinedBusy(true);
+    try {
+      const {manifest}=await loadCombinedReview(account,id,AbortSignal.any([request.signal,AbortSignal.timeout(20000)]));
+      if(request.signal.aborted||account!==currentOwner()||active.current||starting.current)return;
+      const session:RehearsalSession={id:manifest.id,owner:account,startedAt:manifest.startedAt,endedAt:manifest.endedAt,
+        mimeType:"audio/mp4",bitrate:0,bytes:manifest.bytes,chunks:0,state:"complete",autoBackup:false,cloud:"saved"};
+      setReview({session,atMs:0,combined:manifest});setOpen(false);
+      try{localStorage.setItem("charts-last-combined:"+account,manifest.id);}catch{/* optional shortcut */}
+      setRecentCombined(manifest.id);
+    }catch(e){
+      if(!request.signal.aborted && account===currentOwner())setError(errorText(e));
+    }finally {if(combinedRequest.current===request){combinedRequest.current=null;setCombinedBusy(false);}}
+  },[]);
+  useEffect(()=>{
+    const parsed=combinedReviewId.safeParse(new URLSearchParams(window.location.search).get("rehearsal")??
+      sessionStorage.getItem(pendingCombinedReview));
+    if(parsed.success)setLinkId(parsed.data);
+  },[]);
+  useEffect(()=>{
+    setRecentCombined("");
+    if(owner){
+      try{const id=combinedReviewId.safeParse(localStorage.getItem("charts-last-combined:"+owner));if(id.success)setRecentCombined(id.data);}catch{/* no shortcut */}
+    }
+    return()=>{combinedRequest.current?.abort();};
+  },[owner]);
+  useEffect(()=>{
+    if(!owner||!linkId||phase!=="idle")return;
+    const url=new URL(window.location.href);
+    url.searchParams.delete("rehearsal");window.history.replaceState(window.history.state,"",url);
+    sessionStorage.removeItem(pendingCombinedReview);
+    setLinkId("");void openCombined(owner,linkId);
+  },[owner,linkId,phase,openCombined]);
   const mark = useCallback<RehearsalMarker>(async section => {
     const a=active.current;
     if (!a || a.recorder.state!=="recording" || a.session.owner!==currentOwner()) return false;
@@ -344,9 +388,9 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   };
   const showReview=review&&review.session.owner===owner&&phase==="idle";
   return (<>
-    {showReview&&<RehearsalReview key={review.session.id+":"+review.atMs} session={review.session} initialMs={review.atMs}
+    {showReview&&<RehearsalReview key={review.session.id+":"+review.atMs} session={review.session} initialMs={review.atMs} combined={review.combined}
       close={()=>{setReview(null);setOpen(true);}} onOpen={enterReview}
-      onJump={(atMs)=>{setReview(null);setOpen(false);setResumeReview({session:review.session,atMs});}}/>}
+      onJump={(atMs)=>{setReview(null);setOpen(false);setResumeReview({...review,atMs});}}/>}
     {/* In Edit, leave the feedback button below this launcher. In Perform,
         leave the one-tap recording controls above it and the pager below. */}
     <div className={`print-hide fixed right-[max(0.75rem,env(safe-area-inset-right))] z-[60] flex flex-col items-end ${performMode
@@ -366,9 +410,11 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
             <label className="flex items-center gap-2 min-h-11 text-sm"><input type="checkbox" checked={keepAwake} onChange={e=>setKeepAwake(e.target.checked)}/> Keep screen awake (if supported)</label>
             {REHEARSAL_CLOUD_ENABLED&&<label className="flex items-center gap-2 min-h-11 text-sm"><input type="checkbox" checked={autoBackup} onChange={e=>setAutoBackup(e.target.checked)}/> Automatically back up to private S3 after Stop</label>}
             </fieldset>
-            <button className={control+" bg-red-600 text-white w-full disabled:opacity-50"} disabled={!consent} onClick={()=>void start()}>● Start rehearsal</button>
+            <button className={control+" bg-red-600 text-white w-full disabled:opacity-50"} disabled={!consent||combinedBusy} onClick={()=>void start()}>● Start rehearsal</button>
           </>}
           {activeNow&&<div className="flex flex-wrap gap-2"><button className={control+" bg-gray-100"} disabled={phase==="stopping"} onClick={togglePause}>{phase==="paused"?"Resume":"Pause"}</button><button className={control+" bg-red-600 text-white"} disabled={phase==="stopping"} onClick={stop}>Stop &amp; save</button><button className={control+" bg-gray-100"} disabled={phase!=="recording"} onClick={()=>void mark().then(saved=>{if(saved)setNotice("Spot marked.");})}>Mark this spot</button></div>}
+          {combinedBusy&&<p role="status" className="text-sm">Opening private rehearsal report…</p>}
+          {recentCombined&&owner&&phase==="idle"&&<button className={control+" border border-gray-200 text-blue-700"} disabled={combinedBusy} onClick={()=>void openCombined(owner,recentCombined)}>Open combined rehearsal report</button>}
           {error&&<p role="alert" className="text-sm text-red-700">{error}</p>}
           {notice&&<p role="status" className="text-sm text-gray-600">{notice}</p>}
           <div className="border-t border-gray-200 pt-2 flex items-center justify-between"><h3 className="text-sm font-medium">Recordings on this device</h3>
@@ -384,7 +430,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
         </section>
       )}
       <div className="flex items-center justify-end gap-2">
-        {resumeReview?.session.owner===owner&&phase==="idle"&&<button type="button" className={control+" bg-blue-700 text-white shadow-lg"} onClick={()=>enterReview(resumeReview.session,resumeReview.atMs)}>Back to rehearsal report</button>}
+        {resumeReview?.session.owner===owner&&phase==="idle"&&<button type="button" className={control+" bg-blue-700 text-white shadow-lg"} onClick={()=>{setReview(resumeReview);setResumeReview(null);}}>Back to rehearsal report</button>}
         <button type="button" aria-label="Rehearsal recorder" aria-expanded={open} aria-controls={open?"rehearsal-recorder-panel":undefined}
           className={"min-h-11 rounded-full px-4 text-sm font-medium whitespace-nowrap shadow-lg focus-visible:ring-2 focus-visible:ring-blue-500 "+(activeNow?"bg-red-600 text-white":"bg-gray-900 text-white")} onClick={()=>setOpen(v=>!v)}>
           {activeNow?(phase==="paused"?"Paused ":"● ")+elapsedLabel(elapsed):phase==="starting"?"Starting…":"● Rehearsal"}{uploading?" · Backing up":""}

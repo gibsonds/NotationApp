@@ -15,7 +15,7 @@ import { AuthError, requireUser, type AuthedUser } from "./auth";
 import { createMultiInvite, previewMultiInvite, acceptMultiInvite, claimInviteDelivery, markInviteSent } from './multi-invites';
 import { emailInvitesEnabled, mailConfig, sendInvitation } from './invitation-mail';
 import { normalizeMailbox } from './verified-mailbox';
-import { rehearsalBackup } from "./rehearsal-backup";
+import { readCombinedReview, rehearsalBackup } from "./rehearsal-backup";
 import { exchangeCode } from "./oauth-broker";
 import { ImportClaimedError, importDevice } from "./import";
 import {
@@ -151,8 +151,13 @@ export const handler = async (
       }
 
       case "POST /rehearsals/{id}/backup": {
+        const b=parseBody(event);
+        if ("review" in b) {
+          await limitOperation(user.sub, "rehearsal-review", 60, 3600);
+          return json(200, await readCombinedReview(user.sub, need(p.id), b));
+        }
         await limitOperation(user.sub, "rehearsal-backup", 40, 86400);
-        return json(200, await rehearsalBackup(user.sub, need(p.id), parseBody(event)));
+        return json(200, await rehearsalBackup(user.sub, need(p.id), b));
       }
 
       case "GET /me":

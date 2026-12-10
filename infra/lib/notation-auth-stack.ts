@@ -82,7 +82,7 @@ export class NotationAuthStack extends Stack {
       removalPolicy: RemovalPolicy.RETAIN,
       cors: [{
         allowedOrigins: [...new Set([...appOrigins, "https://charts.collisionstorm.com"])],
-        allowedMethods: [HttpMethods.PUT],
+        allowedMethods: [HttpMethods.PUT, HttpMethods.GET],
         allowedHeaders: ["content-type", "if-none-match", "x-amz-content-sha256"],
         exposedHeaders: ["ETag"],
         maxAge: 300,

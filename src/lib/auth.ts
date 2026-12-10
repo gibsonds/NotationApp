@@ -1,5 +1,7 @@
 "use client";
 
+import {combinedReviewId,pendingCombinedReview} from "./rehearsal-combined";
+
 /**
  * OAuth42 session management for the authenticated instance (issue #74).
  *
@@ -177,6 +179,8 @@ export async function beginSignIn(): Promise<void> {
   clearVerifiedAccount();
   const invite = new URLSearchParams(window.location.search).get("invite");
   if (invite) sessionStorage.setItem("notation-app-pending-invite", invite);
+  const rehearsal = combinedReviewId.safeParse(new URLSearchParams(window.location.search).get("rehearsal"));
+  if (rehearsal.success) sessionStorage.setItem(pendingCombinedReview, rehearsal.data);
   const verifier = generateVerifier();
   const state = randomState();
   const nonce = generateVerifier();
