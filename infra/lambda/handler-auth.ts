@@ -39,6 +39,8 @@ import {
 import { assertBrowserRequest, createSession, migrateAccessToken, deleteSession, sessionCookie, sessionUser } from "./sessions";
 import { RequestError, readBody, identifier, limitOperation } from "./security";
 import type { Role } from "./songbook-types";
+import { parseDiagnosticBatch } from "./edit-diagnostics-schema";
+import { listEditDiagnostics, storeEditDiagnostics } from "./edit-diagnostics";
 
 const json = (statusCode: number, body: unknown): APIGatewayProxyResultV2 => ({
   statusCode,
@@ -162,6 +164,17 @@ export const handler = async (
 
       case "GET /me":
         return json(200, await bootstrapMe(user));
+
+      case "POST /editing-diagnostics": {
+        const batch = parseDiagnosticBatch(parseBody(event));
+        if (!batch) throw new RequestError(400, "Invalid diagnostics report.");
+        await limitOperation(user.sub, "editing-diagnostics-write", 120, 86400);
+        await storeEditDiagnostics(user.sub, batch);
+        return json(200, { ok: true });
+      }
+      case "GET /editing-diagnostics":
+        await limitOperation(user.sub, "editing-diagnostics-read", 30, 60);
+        return json(200, { batches: await listEditDiagnostics(user.sub) });
 
       case "POST /songbooks": {
         await limitOperation(user.sub, "books", 10, 86400);

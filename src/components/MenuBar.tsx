@@ -34,6 +34,7 @@ interface MenuBarProps {
   onSendFeedback?: () => void;
   onApiKeys?: () => void;
   onEditTrace?: () => void;
+  editTraceRecording?: boolean;
 }
 
 type MenuItem = {
@@ -128,7 +129,7 @@ function MenuDropdown({ label, items, isOpen, onToggle, onClose, onItemClick }: 
 export default function MenuBar({
   zoom, onZoomChange, onPrint, onOpenAutosave, onForcePushCloud,
   onExportAllSongs, onImportSongbook, onResetAndPullFromCloud,
-  onPasteLyrics, onMySongs, onApiKeys, onEditTrace,
+  onPasteLyrics, onMySongs, onApiKeys, onEditTrace, editTraceRecording,
   onToggleSidebar, sidebarOpen, onSendFeedback,
 }: MenuBarProps) {
   const {
@@ -535,6 +536,11 @@ export default function MenuBar({
         />
 
         <CloudSaveIndicator />
+        {editTraceRecording && onEditTrace && (
+          <button type="button" onClick={onEditTrace} className="min-h-11 px-2 text-xs text-gray-300 hover:bg-white/10 rounded focus-visible:ring-2 focus-visible:ring-blue-500">
+            Editing diagnostics on
+          </button>
+        )}
 
         {onMySongs && <button type="button" onClick={() => { closeMenu(); onMySongs(); }} aria-label="Open My Songs and songbooks"
           className="min-h-11 px-3 text-xs font-medium text-gray-200 hover:bg-white/10 rounded focus:outline-none focus:ring-2 focus:ring-blue-500">My Songs</button>}
