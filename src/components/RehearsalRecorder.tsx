@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { AUTH_ENABLED, BeforeSongbookSwitchEvent, getSnapshot, subscribe } from "@/lib/auth";
 import { songbookScopeIsCurrent } from "@/lib/songbook-storage";
 import { useScoreStore } from "@/store/score-store";
-import { appendChunk, appendEvent, chooseRecordingMime, elapsedLabel, listRehearsals,
+import { appendChunk, appendEvent, chooseRecordingMime, deleteLocalRehearsal, elapsedLabel, listRehearsals,
   MAX_REHEARSAL_BYTES, putSession, readAudio, readEventLog, recordingExtension,
   type RehearsalEvent, type RehearsalMarker, type RehearsalPerformControls, type RehearsalSession } from "@/lib/rehearsal-recording";
 import {readPerformRehearsalSection} from "@/lib/rehearsal-chart-jump";
@@ -368,6 +368,16 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
       download(blob,filename(s)+(log?"-activity.json":"."+recordingExtension(s.mimeType)));
     }catch(e){setError(errorText(e));}
   };
+  const removeBackedUpTake=async(s:RehearsalSession)=>{
+    if(currentOwner()!==s.owner||s.state==="recording"||s.cloud!=="saved"||active.current||starting.current)return;
+    if(!confirm("Remove the rehearsal from "+new Date(s.startedAt).toLocaleString()+" from this device? Its verified private backup will remain."))return;
+    if(currentOwner()!==s.owner||active.current||starting.current)return;
+    try{
+      await deleteLocalRehearsal(s.owner,s.id);
+      if(currentOwner()===s.owner)setNotice("Removed from this device. The private backup was kept.");
+      await refresh(s.owner);
+    }catch(e){setError(errorText(e));}
+  };
   const recover=async(s:RehearsalSession)=>{
     if(currentOwner()!==s.owner||active.current?.session.id===s.id)return;
     if(!confirm("Only recover if this recording is no longer running in another tab. The audio container may require repair. Continue?"))return;
@@ -425,7 +435,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
             <div className="text-xs text-gray-500">{(s.bytes/1e6).toFixed(1)} MB · {s.state==="recording"?"Unfinished":s.state} · {uploading===s.id?"Uploading…":s.cloud==="saved"?"S3 verified":s.autoBackup?"Backup pending":"Local only"}</div>
             {s.error&&<div className="text-xs text-amber-700">{s.error}</div>}
             {s.state==="recording"&&s.id!==active.current?.session.id&&<button className={control+" text-amber-700"} onClick={()=>void recover(s)}>Recover</button>}
-            {s.state!=="recording"&&s.bytes>0&&<div className="flex flex-wrap"><button className={control+" text-blue-700"} onClick={()=>enterReview(s)}>Rehearsal report</button><button className={control+" text-blue-700"} onClick={()=>void exportFile(s,false)}>Export audio</button><button className={control+" text-blue-700"} onClick={()=>void exportFile(s,true)}>Export activity log</button>{REHEARSAL_CLOUD_ENABLED && s.cloud!=="saved" && <button className={control+" text-blue-700 disabled:opacity-40"} disabled={!!uploading || phase!=="idle"} onClick={()=>void syncPending(s.owner,s.id)}>Back up now</button>}</div>}
+            {s.state!=="recording"&&s.bytes>0&&<div className="flex flex-wrap"><button className={control+" text-blue-700"} onClick={()=>enterReview(s)}>Rehearsal report</button><button className={control+" text-blue-700"} onClick={()=>void exportFile(s,false)}>Export audio</button><button className={control+" text-blue-700"} onClick={()=>void exportFile(s,true)}>Export activity log</button>{REHEARSAL_CLOUD_ENABLED && s.cloud!=="saved" && <button className={control+" text-blue-700 disabled:opacity-40"} disabled={!!uploading || phase!=="idle"} onClick={()=>void syncPending(s.owner,s.id)}>Back up now</button>}{s.cloud==="saved"&&phase==="idle"&&<button className={control+" text-slate-600"} onClick={()=>void removeBackedUpTake(s)}>Remove from this device</button>}</div>}
           </div>)}
         </section>
       )}

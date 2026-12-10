@@ -72,7 +72,8 @@ export async function readCombinedReview(sub:string,id:string,body:Record<string
     throw new RequestError(404,"No combined report is available for this account.");
   const mediaPath="/"+recordingObjectKey(sub,id,{...spec,filename:"recording.m4a"});
   const grant=await signer.presign(new HttpRequest({method:"GET",protocol:"https:",hostname,path:mediaPath,
-    query:{"response-cache-control":"private, no-store"},headers:{host:hostname}}),{expiresIn:600});
+    query:{"response-cache-control":"private, no-store"},
+    headers:{host:hostname,"x-amz-content-sha256":"UNSIGNED-PAYLOAD"}}),{expiresIn:600});
   return {manifest,audioUrl:"https://"+hostname+mediaPath+"?"+buildQueryString(grant.query??{})};
 }
 
