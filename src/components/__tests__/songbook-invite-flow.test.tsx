@@ -52,7 +52,8 @@ it("resumes the token after simulated hosted sign-in, then joins only on the sig
     expect(primary().textContent).toBe("Continue to sign in");
     expect(mount.textContent).not.toContain("demo-invite");
     await act(async () => primary().click());
-    expect(nav).toHaveBeenCalledOnce();
+    // Browser PKCE uses asynchronous WebCrypto before navigation.
+    await vi.waitFor(() => expect(nav).toHaveBeenCalledOnce());
     const redirect = new URL(nav.mock.calls[0][0]);
     expect(redirect.origin + redirect.pathname).toBe("https://fake-idp.test/oauth2/authorize");
     expect(fakeFetch).not.toHaveBeenCalled();
