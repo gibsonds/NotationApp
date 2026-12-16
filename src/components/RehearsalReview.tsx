@@ -7,7 +7,7 @@ import {requestRehearsalChartJump} from "@/lib/rehearsal-chart-jump";
 import {confirmedPlays,confirmedSongs,estimatePulse,MAX_TEMPO_SECONDS,rehearsalSectionAt,rehearsalTimeline,reviewTime,type ConfirmedPlay,type ReviewNote} from "@/lib/rehearsal-review";
 
 import type {CombinedReview} from "@/lib/rehearsal-combined";
-import {loadCombinedAudio,loadTakeAudioUrl} from "@/lib/rehearsal-cloud";
+import {loadCombinedAudio,loadTakeAudio} from "@/lib/rehearsal-cloud";
 
 const action="min-h-11 rounded-md px-2 text-sm font-medium text-blue-700 focus-visible:ring-2 focus-visible:ring-blue-500";
 const categories: ReviewNote["category"][]=["Change","Work on","App feedback","Spoken comment"];
@@ -45,22 +45,28 @@ export default function RehearsalReview({session,initialMs,combined,takeNavigati
   const loadId=useRef(0), remoteAbort=useRef<AbortController|null>(null), remoteUrl=useRef("");
   const [loadingCombined,setLoadingCombined]=useState(false);
   const [backupUrl,setBackupUrl]=useState(""),[backupPlayed,setBackupPlayed]=useState(false);
-  const [removing,setRemoving]=useState(false);
+  const [removing,setRemoving]=useState(false),[loadingBackup,setLoadingBackup]=useState(false);
   const backupAbort=useRef<AbortController|null>(null);
-  useEffect(()=>()=>backupAbort.current?.abort(),[]);
+  const backupObject=useRef<{url:string;audio:Blob}|null>(null);
+  useEffect(()=>()=>{backupAbort.current?.abort();if(backupObject.current)URL.revokeObjectURL(backupObject.current.url);},[]);
   const fetchTakeBackup=async()=>{
+    if(loadingBackup||removing)return;
     backupAbort.current?.abort();
     const abort=new AbortController();
     backupAbort.current=abort;
-    setBackupPlayed(false);setBackupUrl("");setProblem("");
+    setBackupPlayed(false);setBackupUrl("");setProblem("");setLoadingBackup(true);
     try {
-      const url=await loadTakeAudioUrl(session,AbortSignal.any([abort.signal,AbortSignal.timeout(20000)]));
+      const blob=await loadTakeAudio(session,AbortSignal.any([abort.signal,AbortSignal.timeout(240000)]));
       if(abort.signal.aborted)return;
+      if(backupObject.current)URL.revokeObjectURL(backupObject.current.url);
+      const url=URL.createObjectURL(blob);
+      backupObject.current={url,audio:blob};
       if(session.localAudioRemoved){
         positioned.current=false;
-        setSrc(url);
+        setLoadedAudio(blob);setSrc(url);
       }else setBackupUrl(url);
-    }catch(e){if(!abort.signal.aborted)setProblem(e instanceof Error?e.message:"Couldn’t open the private backup.");}
+    }catch{if(!abort.signal.aborted)setProblem("Couldn’t load the private backup. The local copy is unchanged.");}
+    finally{if(!abort.signal.aborted)setLoadingBackup(false);}
   };
   useEffect(()=>()=>{remoteAbort.current?.abort();if(remoteUrl.current)URL.revokeObjectURL(remoteUrl.current);},[]);
   const fetchCombined=async()=>{
@@ -230,7 +236,8 @@ export default function RehearsalReview({session,initialMs,combined,takeNavigati
           {src?<button className={action} onClick={()=>seek(combined.joinMs/1000)}>Jump to Take B</button>
             :<button className={action+" border"} disabled={loadingCombined} onClick={()=>void fetchCombined()}>{loadingCombined?"Loading private audio…":"Load audio ("+Math.round(combined.bytes/1e6)+" MB)"}</button>}</div>}
         {!combined&&session.cloud==="saved"&&<>
-          <button className={action+" border"} onClick={()=>void fetchTakeBackup()}>{session.localAudioRemoved?"Load private backup":"Verify by playing the private backup"}</button>
+          <button className={action+" border"} disabled={loadingBackup||removing} onClick={()=>void fetchTakeBackup()}>{loadingBackup?"Loading private backup…":session.localAudioRemoved?"Load private backup":"Verify by playing the private backup"}</button>
+          {loadingBackup&&<button className={action} onClick={()=>{backupAbort.current?.abort();setLoadingBackup(false);}}>Cancel backup playback load</button>}
           {!session.localAudioRemoved&&backupUrl&&<audio aria-label="Private backup audio" controls preload="metadata" src={backupUrl}
             onTimeUpdate={e=>{
               const el=e.currentTarget;
@@ -243,7 +250,7 @@ export default function RehearsalReview({session,initialMs,combined,takeNavigati
             try {
               await onRemoveLocal();
               positioned.current=true;
-              setLoadedAudio(null);setSrc(backupUrl);setBackupUrl("");setBackupPlayed(false);
+              setLoadedAudio(backupObject.current?.audio??null);setSrc(backupUrl);setBackupUrl("");setBackupPlayed(false);
             }catch(e){setProblem(e instanceof Error?e.message:"Couldn’t remove the device audio.");}
             finally{setRemoving(false);}
           }}>Remove audio from this device</button>}
