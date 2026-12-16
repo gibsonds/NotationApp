@@ -1,4 +1,6 @@
-import { expect,it } from "vitest";
+import { confirmedPlays, confirmedSongs } from "../rehearsal-review";
+
+import { describe,expect,it } from "vitest";
 import {estimatePulse,rehearsalTimeline} from "../rehearsal-review";
 const chart=(seq:number,elapsedMs:number,title:string,chartId:string)=>({kind:"chart" as const,seq,elapsedMs,title,chartId});
 it("reconstructs the iPad navigation pattern without counting the setlist or double-counting duplicate transitions",()=>{
@@ -35,4 +37,16 @@ it("only uses section hints from the same chart, book, and active range",async()
   expect(rehearsalSectionAt(log,span,8000)?.sectionId).toBe("intro");
   expect(rehearsalSectionAt(log,span,9500)?.sectionId).toBe("chorus");
   expect(rehearsalSectionAt(log,span,30000)).toBeUndefined();
+});
+
+describe("confirmed playing",()=>{
+  it("never treats chart opens as playing and counts overlapping ranges once",()=>{
+    const candidates = [{title:"First",startMs:1000,endMs:6000},
+      {title:" first ",startMs:4000,endMs:9000},{title:"Second",startMs:2000,endMs:3000},
+      {title:"Phantom",startMs:0,endMs:30001},{title:"Reversed",startMs:9,endMs:8},
+      {kind:"chart",title:"Never played",elapsedMs:100}];
+    const songs=confirmedSongs(confirmedPlays(candidates,30000));
+    expect(songs.map(s=>[s.title,s.ms])).toEqual([["First",8000],["Second",1000]]);
+    expect(confirmedPlays(candidates,0)).toEqual([]);
+  });
 });

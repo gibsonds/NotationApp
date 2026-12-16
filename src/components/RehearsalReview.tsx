@@ -1,25 +1,27 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {readAudio,readEventLog,type RehearsalEvent,type RehearsalSession} from "@/lib/rehearsal-recording";
 import RehearsalWaveform from "@/components/RehearsalWaveform";
 import RehearsalHistory from "@/components/RehearsalHistory";
 import {requestRehearsalChartJump} from "@/lib/rehearsal-chart-jump";
-import {estimatePulse,MAX_TEMPO_SECONDS,rehearsalSectionAt,rehearsalTimeline,reviewTime,type ReviewNote} from "@/lib/rehearsal-review";
+import {confirmedPlays,confirmedSongs,estimatePulse,MAX_TEMPO_SECONDS,rehearsalSectionAt,rehearsalTimeline,reviewTime,type ConfirmedPlay,type ReviewNote} from "@/lib/rehearsal-review";
 
 import type {CombinedReview} from "@/lib/rehearsal-combined";
-import {loadCombinedAudio} from "@/lib/rehearsal-cloud";
+import {loadCombinedAudio,loadTakeAudioUrl} from "@/lib/rehearsal-cloud";
 
 const action="min-h-11 rounded-md px-2 text-sm font-medium text-blue-700 focus-visible:ring-2 focus-visible:ring-blue-500";
-const categories: ReviewNote["category"][]=["Change","Work on","App feedback"];
+const categories: ReviewNote["category"][]=["Change","Work on","App feedback","Spoken comment"];
 interface ReviewProps {
   session:RehearsalSession;
   initialMs:number;
   combined?:CombinedReview;
+  takeNavigation?:ReactNode;
+  onRemoveLocal?:()=>Promise<void>;
   close:()=>void;
   onOpen:(session:RehearsalSession,atMs:number)=>void;
   onJump:(atMs:number)=>void;
 }
-export default function RehearsalReview({session,initialMs,combined,close,onOpen,onJump}:ReviewProps) {
+export default function RehearsalReview({session,initialMs,combined,takeNavigation,onRemoveLocal,close,onOpen,onJump}:ReviewProps) {
   const audio=useRef<HTMLAudioElement>(null), boundary=useRef<number|null>(null), title=useRef<HTMLHeadingElement>(null);
   const page=useRef<HTMLDialogElement>(null), positioned=useRef(false);
   const [time,setTime]=useState(initialMs/1000), [historyIndex,setHistoryIndex]=useState(0);
@@ -34,10 +36,32 @@ export default function RehearsalReview({session,initialMs,combined,close,onOpen
   const [loadedAudio,setLoadedAudio]=useState<Blob|null>(null);
   const [busy,setBusy]=useState(false), [pulse,setPulse]=useState<Record<number,string>>({});
   const [notes,setNotes]=useState<ReviewNote[]>([]), [draft,setDraft]=useState("");
+  const [played,setPlayed]=useState<{key:string; rows:ConfirmedPlay[]}|null>(null);
+  const [playStart,setPlayStart]=useState<number|null>(null), [playTitle,setPlayTitle]=useState("");
+  const [selectedSpan,setSelectedSpan]=useState<ConfirmedPlay|null>(null);
   const [category,setCategory]=useState<ReviewNote["category"]>("Work on");
   const noteKey="notationapp-rehearsal-review:"+session.owner+":"+session.id;
+  const playedKey=noteKey+":confirmed";
   const loadId=useRef(0), remoteAbort=useRef<AbortController|null>(null), remoteUrl=useRef("");
   const [loadingCombined,setLoadingCombined]=useState(false);
+  const [backupUrl,setBackupUrl]=useState(""),[backupPlayed,setBackupPlayed]=useState(false);
+  const [removing,setRemoving]=useState(false);
+  const backupAbort=useRef<AbortController|null>(null);
+  useEffect(()=>()=>backupAbort.current?.abort(),[]);
+  const fetchTakeBackup=async()=>{
+    backupAbort.current?.abort();
+    const abort=new AbortController();
+    backupAbort.current=abort;
+    setBackupPlayed(false);setBackupUrl("");setProblem("");
+    try {
+      const url=await loadTakeAudioUrl(session,AbortSignal.any([abort.signal,AbortSignal.timeout(20000)]));
+      if(abort.signal.aborted)return;
+      if(session.localAudioRemoved){
+        positioned.current=false;
+        setSrc(url);
+      }else setBackupUrl(url);
+    }catch(e){if(!abort.signal.aborted)setProblem(e instanceof Error?e.message:"Couldn’t open the private backup.");}
+  };
   useEffect(()=>()=>{remoteAbort.current?.abort();if(remoteUrl.current)URL.revokeObjectURL(remoteUrl.current);},[]);
   const fetchCombined=async()=>{
     if(loadingCombined||!combined)return;
@@ -62,21 +86,27 @@ export default function RehearsalReview({session,initialMs,combined,close,onOpen
       const raw:unknown=JSON.parse(localStorage.getItem(noteKey)??"[]");
       if(Array.isArray(raw)) setNotes(raw.filter((n):n is ReviewNote=>n && Number.isFinite(n.atMs) && categories.includes(n.category) && typeof n.text==="string").slice(0,150));
     } catch { /* Missing or invalid local notes should not block audio. */ }
+    try {
+      setPlayed({key:playedKey,rows:confirmedPlays(JSON.parse(localStorage.getItem(playedKey)??"[]"),86_400_000)});
+    } catch { setPlayed({key:playedKey,rows:[]}); }
     });
     if(combined)return()=>{active=false;loadId.current++;};
     void readEventLog(session.owner,session.id).then(b=>b.text()).then(json=>{
       if(active&&loadId.current===generation){const log=JSON.parse(json);setEvents(Array.isArray(log.events)?log.events:[]);}
     }).catch(()=>{if(active)setProblem("The chart activity log couldn’t be read.");});
-    void readAudio(session.owner,session.id).then(b=>{
+    if(!session.localAudioRemoved)void readAudio(session.owner,session.id).then(b=>{
       if(!active||loadId.current!==generation)return;
       url=URL.createObjectURL(b);setSrc(url);setLoadedAudio(b);
     }).catch(()=>{if(active)setProblem("No playable audio is available on this device.");});
     return()=>{active=false;loadId.current++;if(url)URL.revokeObjectURL(url);};
-  },[session.owner,session.id,noteKey,combined]);
+  },[session.owner,session.id,session.localAudioRemoved,noteKey,playedKey,combined]);
   const activity=combined?.events??events;
   const stop=activity.filter(e=>e.kind==="stop").at(-1)?.elapsedMs;
   const total=duration>0?duration*1000:combined?.durationMs??stop??Math.max(0,(session.endedAt??session.startedAt)-session.startedAt);
   const timeline=useMemo(()=>rehearsalTimeline(activity,total),[activity,total]);
+  const personalPlays=useMemo(()=>confirmedPlays(played?.key===playedKey?played.rows:[],total),[played,playedKey,total]);
+  const playedSongs=useMemo(()=>confirmedSongs([...confirmedPlays(combined?.played,total),...personalPlays]),[combined,personalPlays,total]);
+  const spoken=combined?.findings.filter(n=>n.category==="Spoken comment")??[];
   const historySong=timeline.songs[historyIndex]?.spans[0];
   const timeMs=Math.round(time*1000);
   const activeChart=timeline.spans.find(s=>!s.setlist&&timeMs>=s.startMs&&timeMs<s.endMs);
@@ -102,6 +132,23 @@ export default function RehearsalReview({session,initialMs,combined,close,onOpen
     a.currentTime=Math.max(0,Math.min((duration||total/1000),from/1000));boundary.current=to===undefined?null:to/1000;
     setTime(a.currentTime);
     void a.play().catch(()=>setProblem("This recording couldn’t be played in this browser."));
+  };
+  const savePlayed=()=>{
+    const endMs=Math.min(Math.floor(total),Math.round((audio.current?.currentTime??0)*1000));
+    if(playStart===null || endMs<=playStart || !playTitle.trim() || personalPlays.length>=150)return;
+    const row={title:playTitle.trim(),startMs:playStart,endMs};
+    const next=[...personalPlays,row];
+    try {localStorage.setItem(playedKey,JSON.stringify(next));}
+    catch{setProblem("Device storage is full. This played section was not saved.");return;}
+    setPlayed({key:playedKey,rows:next});setSelectedSpan(row);setPlayStart(null);setPlayTitle("");
+  };
+  const forgetPlayed=(span:ConfirmedPlay)=>{
+    if(!confirm("Remove this played section from the report? The recording is unchanged."))return;
+    const next=personalPlays.filter(item=>item!==span);
+    try {localStorage.setItem(playedKey,JSON.stringify(next));}
+    catch{setProblem("The report change could not be saved.");return;}
+    setPlayed({key:playedKey,rows:next});
+    if(selectedSpan===span)setSelectedSpan(null);
   };
   const add=()=>{
     const value=draft.trim();if(!value||notes.length>=150)return;
@@ -153,6 +200,26 @@ export default function RehearsalReview({session,initialMs,combined,close,onOpen
       </div>
     </header>
     <main className="mx-auto max-w-6xl space-y-5 px-4 py-5 sm:px-8">
+      {takeNavigation}
+      <section aria-label="Songs played and spoken comments" className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
+        <h2 className="font-semibold">Songs played</h2>
+        {!playedSongs.length&&<p className="text-sm text-slate-600">No playing confirmed yet for this audio. While listening, mark the start and end of a song below. Open charts are listed separately.</p>}
+        {playedSongs.map(song=><div className="rounded-lg border border-slate-200 px-3 py-2" key={song.title}>
+          <p className="text-sm font-medium">{song.title} · {reviewTime(song.ms)} played</p>
+          {song.spans.map((span,i)=><div key={i} className="flex flex-wrap items-center gap-2">
+            <button className={action} disabled={!src} onClick={()=>play(span.startMs,span.endMs)}>▶ {reviewTime(span.startMs)}–{reviewTime(span.endMs)}</button>
+            <button className={action} disabled={!src} aria-pressed={selectedSpan?.title===span.title&&selectedSpan?.startMs===span.startMs&&selectedSpan?.endMs===span.endMs} onClick={()=>{setSelectedSpan(span);seek(span.startMs/1000);}}>Scrub {song.title}</button>
+            {personalPlays.includes(span)&&<button className={action+" text-slate-600"} onClick={()=>forgetPlayed(span)}>Remove playing mark</button>}
+          </div>)}
+          {selectedSpan&&selectedSpan.title.trim().toLocaleLowerCase()===song.title.toLocaleLowerCase()&&
+            <RehearsalWaveform audio={loadedAudio} duration={total/1000} time={time} onSeek={seek} disabled={!src}
+              range={{start:selectedSpan.startMs/1000,end:selectedSpan.endMs/1000,label:song.title}}/>}
+        </div>)}
+        <h3 className="border-t border-slate-100 pt-2 font-medium">Spoken comments</h3>
+        {!spoken.length&&!notes.some(n=>n.category==="Spoken comment")&&<p className="text-sm text-slate-600">No spoken comments marked. Add a timestamped note using the Spoken comment type.</p>}
+        {spoken.map((n,i)=><div key={i} className="text-sm"><button className={action} disabled={!src} onClick={()=>play(n.fromMs??n.atMs,n.toMs??n.atMs+12000)}>▶ {reviewTime(n.atMs)}</button>{n.text}</div>)}
+        {notes.filter(n=>n.category==="Spoken comment").map((n,i)=><div key={"local"+i} className="text-sm"><button className={action} disabled={!src} onClick={()=>play(n.atMs,n.atMs+15000)}>▶ {reviewTime(n.atMs)}</button>{n.text}</div>)}
+      </section>
       <section aria-label="Rehearsal playback" className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
         <div className="flex flex-wrap items-baseline justify-between gap-1">
           <h2 className="font-semibold">{new Date(session.startedAt).toLocaleString()}</h2>
@@ -162,12 +229,42 @@ export default function RehearsalReview({session,initialMs,combined,close,onOpen
         {combined&&<div className="flex flex-wrap items-center gap-2"><span className="text-sm text-slate-600">Two takes · Take B begins at {reviewTime(combined.joinMs)}. The time between takes is not included.</span>
           {src?<button className={action} onClick={()=>seek(combined.joinMs/1000)}>Jump to Take B</button>
             :<button className={action+" border"} disabled={loadingCombined} onClick={()=>void fetchCombined()}>{loadingCombined?"Loading private audio…":"Load audio ("+Math.round(combined.bytes/1e6)+" MB)"}</button>}</div>}
-        <RehearsalWaveform audio={loadedAudio} duration={total/1000} time={time} onSeek={seek}/>
+        {!combined&&session.cloud==="saved"&&<>
+          <button className={action+" border"} onClick={()=>void fetchTakeBackup()}>{session.localAudioRemoved?"Load private backup":"Verify by playing the private backup"}</button>
+          {!session.localAudioRemoved&&backupUrl&&<audio aria-label="Private backup audio" controls preload="metadata" src={backupUrl}
+            onTimeUpdate={e=>{
+              const el=e.currentTarget;
+              if(Array.from({length:el.played.length},(_,i)=>el.played.end(i)-el.played.start(i)).some(seconds=>seconds>=0.5))setBackupPlayed(true);
+            }}
+            onError={()=>{setBackupPlayed(false);setProblem("The private backup couldn’t play. The local copy is unchanged.");}}/>}
+          {!session.localAudioRemoved&&backupPlayed&&onRemoveLocal&&<button className={action} disabled={removing} onClick={async()=>{
+            if(!confirm("Remove only the device audio? The private S3 backup and the report will remain."))return;
+            setRemoving(true);
+            try {
+              await onRemoveLocal();
+              positioned.current=true;
+              setLoadedAudio(null);setSrc(backupUrl);setBackupUrl("");setBackupPlayed(false);
+            }catch(e){setProblem(e instanceof Error?e.message:"Couldn’t remove the device audio.");}
+            finally{setRemoving(false);}
+          }}>Remove audio from this device</button>}
+        </>}
+        <RehearsalWaveform audio={loadedAudio} duration={total/1000} time={time} onSeek={seek} disabled={!src}/>
         {src&&<audio aria-label="Rehearsal audio" ref={audio} controls preload="metadata" src={src} className="w-full"
           onLoadedMetadata={e=>updateDuration(e.currentTarget)} onDurationChange={e=>updateDuration(e.currentTarget)}
           onSeeked={e=>setTime(e.currentTarget.currentTime)}
           onTimeUpdate={e=>{setTime(e.currentTarget.currentTime);if(boundary.current!==null&&e.currentTarget.currentTime>=boundary.current){e.currentTarget.pause();boundary.current=null;}}}
           onError={()=>setProblem("This recording couldn’t be played in this browser.")}/>}
+        <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2">
+          {playStart===null?<button className={action} disabled={!src||personalPlays.length>=150} onClick={()=>{
+            if(!audio.current?.readyState)return;
+            setPlayStart(Math.round(audio.current.currentTime*1000));setPlayTitle(activeChart?.title??"");
+          }}>Mark song start at playhead</button>:<>
+            <label className="text-sm">Song played <input className="min-h-11 rounded-md border border-slate-300 px-2" value={playTitle} onChange={e=>setPlayTitle(e.target.value)} maxLength={240}/></label>
+            <span className="text-sm text-slate-600">Start {reviewTime(playStart)} · seek to where the playing ends</span>
+            <button className={action} disabled={!src||timeMs<=playStart||!playTitle.trim()} onClick={savePlayed}>Save song through playhead</button>
+            <button className={action} onClick={()=>setPlayStart(null)}>Cancel</button>
+          </>}
+        </div>
         <div className="flex flex-wrap items-center gap-x-2 border-t border-slate-100 pt-2">
           <p className="mr-auto text-sm text-slate-600">{activeChart ? <><span className="font-medium text-slate-950">{activeChart.title}</span>{cue?.sectionLabel?" · "+cue.sectionLabel:" · chart open at playhead"}</> : "No song chart logged at the playhead"}</p>
           <button className={action+" disabled:opacity-40"} disabled={!activeChart?.chartId} onClick={()=>jump(false)}>Jump to chart</button>
@@ -201,8 +298,8 @@ export default function RehearsalReview({session,initialMs,combined,close,onOpen
           <div><h2 className="font-semibold">Marked spots</h2>{timeline.markers.length?timeline.markers.map(m=><button className={action+" block"} key={m.seq} disabled={!src} onClick={()=>play(m.elapsedMs-4000,m.elapsedMs+10000)}>▶ {reviewTime(m.elapsedMs)} {m.title??"Marked spot"}{m.sectionLabel?" · "+m.sectionLabel:""}</button>):<p className="text-sm text-slate-600">No spots marked in this take.</p>}</div>
           <div className="border-t border-slate-200 pt-3">
             <h2 className="font-semibold">Observed changes, spots to work on, and app feedback</h2>
-            {combined?.findings.map((n,i)=><div key={"combined-"+i} className="text-sm"><button className={action} disabled={!src} onClick={()=>play(n.fromMs??n.atMs-3000,n.toMs??n.atMs+9000)}>▶ {reviewTime(n.atMs)}</button><strong>{n.category}: </strong>{n.text}</div>)}
-            {notes.length?notes.map((n,i)=><div key={i} className="text-sm"><button className={action} disabled={!src} onClick={()=>play(n.atMs-3000,n.atMs+9000)}>▶ {reviewTime(n.atMs)}</button><strong>{n.category}: </strong>{n.text}</div>):combined?null:<p className="text-sm text-slate-600">No findings added. Lyrics and chords haven’t been compared automatically.</p>}
+            {combined?.findings.filter(n=>n.category!=="Spoken comment"&&n.category!=="Excerpt").map((n,i)=><div key={"combined-"+i} className="text-sm"><button className={action} disabled={!src} onClick={()=>play(n.fromMs??n.atMs-3000,n.toMs??n.atMs+9000)}>▶ {reviewTime(n.atMs)}</button><strong>{n.category}: </strong>{n.text}</div>)}
+            {notes.some(n=>n.category!=="Spoken comment")?notes.filter(n=>n.category!=="Spoken comment").map((n,i)=><div key={i} className="text-sm"><button className={action} disabled={!src} onClick={()=>play(n.atMs-3000,n.atMs+9000)}>▶ {reviewTime(n.atMs)}</button><strong>{n.category}: </strong>{n.text}</div>):combined?null:<p className="text-sm text-slate-600">No findings added. Lyrics and chords haven’t been compared automatically.</p>}
             <form className="mt-3 space-y-2" onSubmit={e=>{e.preventDefault();add();}}>
               <label className="text-sm">Note type <select value={category} className="min-h-11 rounded-md border border-slate-300 px-2" onChange={e=>setCategory(e.target.value as ReviewNote["category"])}>{categories.map(c=><option key={c}>{c}</option>)}</select></label>
               <label className="block text-sm">Note at playback position<textarea value={draft} className="block min-h-20 w-full rounded-md border border-slate-300 p-2" onChange={e=>setDraft(e.target.value)} maxLength={500}/></label>
@@ -212,6 +309,13 @@ export default function RehearsalReview({session,initialMs,combined,close,onOpen
           </div>
         </section>
       </div>
+      {combined?.findings.some(n=>n.category==="Excerpt")&&
+        <section aria-label="Best of" className="space-y-2 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
+          <h2 className="font-semibold">Best of</h2>
+          {combined.findings.filter(n=>n.category==="Excerpt").map((n,i)=><div key={i} className="text-sm">
+            <button className={action} disabled={!src} onClick={()=>play(n.fromMs??n.atMs,n.toMs??n.atMs+12000)}>▶ {reviewTime(n.atMs)}</button>{n.text}
+          </div>)}
+        </section>}
     </main>
   </dialog>;
 }

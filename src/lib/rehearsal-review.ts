@@ -1,7 +1,7 @@
 import type { RehearsalEvent } from "./rehearsal-recording";
 
 export type ReviewSpan = { startMs: number; endMs: number; title: string; chartId?: string; bookId?: string; setlist?: boolean };
-export type ReviewNote = { atMs: number; category: "Change" | "Work on" | "App feedback"; text: string };
+export type ReviewNote = { atMs: number; category: "Change" | "Work on" | "App feedback" | "Spoken comment"; text: string };
 type RecordedEvent = Pick<RehearsalEvent,"seq"|"kind"|"elapsedMs"|"chartId"|"title"|"bookId"|"sectionId"|"sectionLabel">;
 
 // Navigation establishes what was visible, not what was actually played.
@@ -91,4 +91,32 @@ export function estimatePulse(data: Float32Array, sampleRate: number, start: num
   const value=(lag:number)=>Math.round(60*sampleRate/(hop*lag));
   const related=peaks.find(([lag,v])=>lag!==best[0]&&v>=best[1]*.7&&(Math.abs(lag-best[0]*2)<=3||Math.abs(lag*2-best[0])<=3));
   return {bpm:value(best[0]), alternate:related?value(related[0]):undefined};
+}
+
+export type ConfirmedPlay = { title: string; startMs: number; endMs: number };
+export function confirmedPlays(input: unknown, durationMs: number): ConfirmedPlay[] {
+  if (!Array.isArray(input) || !Number.isFinite(durationMs) || durationMs <= 0) return [];
+  return input.filter((v): v is ConfirmedPlay => typeof v?.title === "string" &&
+    v.title.trim().length > 0 && v.title.length <= 240 && Number.isInteger(v.startMs) &&
+    Number.isInteger(v.endMs) && v.startMs >= 0 && v.startMs < v.endMs &&
+    v.endMs <= durationMs).slice(0, 150).sort((a,b)=>a.startMs-b.startMs);
+}
+export function confirmedSongs(spans: ConfirmedPlay[]) {
+  const songs = new Map<string, {title: string; ms: number; spans: ConfirmedPlay[]}>();
+  for (const span of spans) {
+    const title = span.title.trim();
+    const key = title.toLocaleLowerCase();
+    const song = songs.get(key) ?? {title, ms: 0, spans: []};
+    song.spans.push(span);
+    songs.set(key, song);
+  }
+  for (const song of songs.values()) {
+    song.spans.sort((a,b)=>a.startMs-b.startMs);
+    let covered = 0;
+    for (const span of song.spans) {
+      song.ms += Math.max(0,span.endMs-Math.max(covered,span.startMs));
+      covered = Math.max(covered,span.endMs);
+    }
+  }
+  return [...songs.values()];
 }
