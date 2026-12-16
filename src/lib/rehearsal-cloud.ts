@@ -85,3 +85,27 @@ export async function loadCombinedAudio(owner:string,id:string,signal:AbortSigna
     throw new Error("The combined audio didn’t match the report.");
   return audio;
 }
+
+/** An owner-only, expiring direct-audio URL. Do not persist it or send it in analytics. */
+export async function loadTakeAudioUrl(session:RehearsalSession,signal:AbortSignal):Promise<string> {
+  assertOwner(session.owner);
+  if(session.cloud!=="saved")throw new Error("Back up this take first.");
+  const token=await getAccessToken();
+  assertOwner(session.owner);
+  if(!token)throw new Error("Sign in to play this backup.");
+  const id=combinedReviewId.parse(session.id).toLowerCase();
+  const result=await fetch(API_BASE+"/rehearsals/"+encodeURIComponent(id)+"/backup",{
+    method:"POST",cache:"no-store",signal,
+    headers:{"content-type":"application/json",...(COOKIE_SESSIONS?browserRequestHeaders():{authorization:"Bearer "+token})},
+    body:JSON.stringify({takeAudio:true,bytes:session.bytes,mimeType:session.mimeType}),
+  });
+  assertOwner(session.owner);
+  if(!result.ok)throw new Error("Could not play the private backup. The local copy is unchanged.");
+  const data=await result.json();
+  const u=new URL(data.audioUrl);
+  if(u.protocol!=="https:"||u.username||u.password||u.port||u.hash||
+     !/^notation-charts-rehearsals-[a-z0-9-]+\.s3\.[a-z0-9-]+\.amazonaws\.com$/.test(u.hostname)||
+     !new RegExp("^/accounts/[a-f0-9]{64}/rehearsals/"+id+"/recording\\.(m4a|webm|ogg|wav|mp3|aac)$").test(u.pathname))
+    throw new Error("Unexpected private audio location.");
+  return u.href;
+}

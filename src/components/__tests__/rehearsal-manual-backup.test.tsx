@@ -36,8 +36,8 @@ it("backs up only the explicitly selected local-only take and keeps its local ex
   expect(mock.backup).not.toHaveBeenCalled();
   await act(async()=>button("Back up now")!.click());
   expect(mock.backup).toHaveBeenCalledExactlyOnceWith(take,"manual");
-  expect(host.textContent).toContain("S3 verified");
-  expect(host.textContent).toContain("Local only");
+  expect(host.textContent).toContain("Backed up to S3");
+  expect(host.textContent).toContain("Not backed up");
   expect(button("Export audio")).toBeDefined();
 });
 
@@ -63,4 +63,14 @@ it("does not disable starting a new take while a completed take uploads",async()
   await act(async()=>consent.click());
   expect(button("● Start rehearsal")?.disabled).toBe(false);
   await act(async()=>finish());
+});
+
+it("groups stored takes in one rehearsal report and never removes local media on upload alone",async()=>{
+  mock.list.mockResolvedValue([{...take,id:"two",startedAt:2000,rehearsalId:"group",cloud:"saved"},{...take,rehearsalId:"group",cloud:"saved"}]);
+  await open();
+  expect(host.textContent).toContain("2 takes");
+  expect([...host.querySelectorAll("button")].filter(b=>b.textContent==="Rehearsal report")).toHaveLength(1);
+  expect(button("Remove from this device")).toBeUndefined();
+  await act(async()=>button("Continue this rehearsal")!.click());
+  expect(button("Start another take in this rehearsal")).toBeDefined();
 });

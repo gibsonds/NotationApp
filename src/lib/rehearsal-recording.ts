@@ -4,6 +4,8 @@ export type RehearsalState = "recording" | "complete" | "interrupted";
 export interface RehearsalSession {
   id: string;
   owner: string;
+  rehearsalId?: string;
+  localAudioRemoved?: boolean;
   startedAt: number;
   endedAt?: number;
   mimeType: string;
@@ -123,6 +125,17 @@ export async function readEventLog(owner:string,id:string): Promise<Blob> {
   const {owner: _owner, cloud: _cloud, ...metadata}=session;
   void _owner; void _cloud;
   return new Blob([JSON.stringify({format:"charts-rehearsal-v1",session:metadata,events},null,2)],{type:"application/json"});
+}
+/** Free device audio without deleting the take, its activity, or its cloud object. */
+export async function discardBackedUpAudio(owner:string,id:string):Promise<void> {
+  const session=await requireSession(owner,id);
+  if(session.cloud!=="saved"||session.state==="recording"||session.localAudioRemoved)
+    throw new Error("Only a completed verified backup can be removed from this device.");
+  const db=await database();
+  const tx=db.transaction(["sessions","chunks"],"readwrite"),done=completed(tx);
+  tx.objectStore("sessions").put({...session,chunks:0,localAudioRemoved:true});
+  tx.objectStore("chunks").delete(sessionRange(id));
+  await done;
 }
 export async function deleteLocalRehearsal(owner:string,id:string): Promise<void> {
   await requireSession(owner,id);
