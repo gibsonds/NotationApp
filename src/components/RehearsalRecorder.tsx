@@ -8,6 +8,7 @@ import { appendChunk, appendEvent, chooseRecordingMime, discardBackedUpAudio, el
   MAX_REHEARSAL_BYTES, putSession, readAudio, readEventLog, recordingExtension,
   type RehearsalEvent, type RehearsalMarker, type RehearsalPerformControls, type RehearsalSession } from "@/lib/rehearsal-recording";
 import {readPerformRehearsalSection} from "@/lib/rehearsal-chart-jump";
+import {watchRehearsalPeaks} from "@/lib/rehearsal-peaks";
 import RehearsalReview from "@/components/RehearsalReview";
 import { backupRehearsal, loadCombinedReview, REHEARSAL_CLOUD_ENABLED } from "@/lib/rehearsal-cloud";
 
@@ -252,6 +253,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
       const a:Active={session,recorder,stream,origin:performance.now(),pausedAt:null,queue:Promise.resolve(),seq:0,failure:"",
         cleanup:()=>{},log:async()=>false};
       active.current=a;
+      let peaks:ReturnType<typeof watchRehearsalPeaks>;
       let logFailed=false, lastScroll=-Infinity;
       const fail=(message:string)=>{a.failure=message;if(mounted.current)setError(message);stop();};
       a.log=(event)=>{
@@ -279,7 +281,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
             return;
           }
           // Snapshot metadata and commit it atomically with this chunk.
-          const next={...a.session,bytes:a.session.bytes+blob.size,chunks:a.session.chunks+1};
+          const next={...a.session,bytes:a.session.bytes+blob.size,chunks:a.session.chunks+1,waveformPeaks:peaks?.snapshot()};
           await appendChunk(next,a.session.chunks,blob);
           a.session=next;
         }).catch(e=>fail("Local audio write failed: "+errorText(e)+". Earlier chunks may be recoverable."));
@@ -312,6 +314,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
       document.addEventListener("scroll",scroll,true);
       stream.getTracks().forEach(t=>t.addEventListener("ended",ended));
       a.cleanup=()=>{
+        peaks?.stop();
         unsubscribe();
         document.removeEventListener("visibilitychange",visibility);
         document.removeEventListener("scroll",scroll,true);
@@ -324,7 +327,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
         if(mounted.current)setPhase("stopping");
         void (async()=>{
           await a.queue;
-          const saved:RehearsalSession={...a.session,endedAt:Date.now(),state:a.failure?"interrupted":"complete",error:a.failure||(logFailed?"Activity log incomplete":undefined)};
+          const saved:RehearsalSession={...a.session,waveformPeaks:peaks?.snapshot(),endedAt:Date.now(),state:a.failure?"interrupted":"complete",error:a.failure||(logFailed?"Activity log incomplete":undefined)};
           try {
             await putSession(saved);
             if(mounted.current&&currentOwner()===account) {
@@ -342,6 +345,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
       };
       recorder.start(5000);
       a.origin=performance.now();
+      peaks=watchRehearsalPeaks(a.stream,()=>a.recorder.state==="recording"?audioElapsed(a):null);
       a.log(chartEvent());
       setConsent(false);setPhase("recording");setOpen(false);
       void requestWake();
