@@ -1,3 +1,4 @@
+import { sampledPeakWindow } from "../rehearsal-waveform";
 import { describe, expect, it } from "vitest";
 import { supportsWaveformDecode, waveformPeaks, WAVEFORM_MAX_BYTES, WAVEFORM_MAX_SECONDS } from "../rehearsal-waveform";
 
@@ -21,4 +22,12 @@ describe("rehearsal waveform", () => {
     expect(supportsWaveformDecode(0, 10)).toBe(false);
     expect(supportsWaveformDecode(10, 0)).toBe(false);
   });
+});
+
+it("scrubs captured peaks at absolute time without turning missing data into silence",()=>{
+  const evidence={bucketMs:1000,peaks:[.1,.8,null,.3,.7]};
+  expect(sampledPeakWindow(evidence,1,4)).toEqual([.8,null,.3]);
+  expect(sampledPeakWindow(evidence,1,5,2)).toEqual([.8,.7]);
+  expect(sampledPeakWindow(evidence,720,721)).toEqual([null]);
+  expect(sampledPeakWindow({bucketMs:0,peaks:[1]},0,1)).toEqual([]);
 });

@@ -212,7 +212,7 @@ export default function RehearsalReview({session,initialMs,combined,takeNavigati
             {personalPlays.includes(span)&&<button className={action+" text-slate-600"} onClick={()=>forgetPlayed(span)}>Remove playing mark</button>}
           </div>)}
           {selectedSpan&&selectedSpan.title.trim().toLocaleLowerCase()===song.title.toLocaleLowerCase()&&
-            <RehearsalWaveform audio={loadedAudio} duration={total/1000} time={time} onSeek={seek} disabled={!src}
+            <RehearsalWaveform audio={loadedAudio} duration={total/1000} time={time} onSeek={seek} recordedPeaks={session.waveformPeaks} disabled={!src}
               range={{start:selectedSpan.startMs/1000,end:selectedSpan.endMs/1000,label:song.title}}/>}
         </div>)}
         <h3 className="border-t border-slate-100 pt-2 font-medium">Spoken comments</h3>
@@ -248,7 +248,7 @@ export default function RehearsalReview({session,initialMs,combined,takeNavigati
             finally{setRemoving(false);}
           }}>Remove audio from this device</button>}
         </>}
-        <RehearsalWaveform audio={loadedAudio} duration={total/1000} time={time} onSeek={seek} disabled={!src}/>
+        <RehearsalWaveform audio={loadedAudio} duration={total/1000} time={time} onSeek={seek} recordedPeaks={session.waveformPeaks} disabled={!src}/>
         {src&&<audio aria-label="Rehearsal audio" ref={audio} controls preload="metadata" src={src} className="w-full"
           onLoadedMetadata={e=>updateDuration(e.currentTarget)} onDurationChange={e=>updateDuration(e.currentTarget)}
           onSeeked={e=>setTime(e.currentTarget.currentTime)}
