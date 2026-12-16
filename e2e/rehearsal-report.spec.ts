@@ -59,6 +59,20 @@ test("a saved rehearsal opens a report with playable clips and local notes",asyn
   await expect.poll(()=>a.evaluate(el=>(el as HTMLAudioElement).readyState)).toBeGreaterThan(0);
   const waveform=page.getByRole("slider",{name:"Seek in rehearsal recording"});
   await expect(report.locator("svg rect").first()).toBeVisible();
+  await expect(report.getByText(/No playing confirmed yet/)).toBeVisible();
+  await waveform.fill("2");
+  await report.getByRole("button",{name:"Mark song start at playhead"}).click();
+  await waveform.fill("12");
+  await report.getByRole("button",{name:"Save song through playhead"}).click();
+  await expect(report.getByText("First chart · 0:10 played",{exact:true})).toBeVisible();
+  await expect(report.getByText("Second chart · 0:16 played",{exact:true})).toHaveCount(0);
+  await report.getByRole("button",{name:"Scrub First chart"}).click();
+  await report.getByRole("slider",{name:"Seek in First chart"}).fill("4");
+  await expect.poll(()=>a.evaluate(el=>(el as HTMLAudioElement).currentTime)).toBeCloseTo(6);
+  await report.getByLabel("Note type").selectOption("Spoken comment");
+  await report.getByLabel("Note at playback position").fill("Agree on the intro.");
+  await report.getByRole("button",{name:"Save timestamped note"}).click();
+  await expect(report.getByRole("region",{name:"Songs played and spoken comments"}).getByText("Agree on the intro.")).toBeVisible();
   await waveform.fill("5");
   await expect.poll(()=>a.evaluate(el=>(el as HTMLAudioElement).currentTime)).toBeCloseTo(5);
   await page.getByRole("button",{name:/0:24 Second chart/}).click();
@@ -71,6 +85,7 @@ test("a saved rehearsal opens a report with playable clips and local notes",asyn
   await page.getByRole("button",{name:"Back to recordings"}).click();
   await page.getByRole("button",{name:"Rehearsal report",exact:true}).first().click();
   await expect(page.getByText("Try the new last line",{exact:false})).toBeVisible();
+  await expect(report.getByText("First chart · 0:10 played",{exact:true})).toBeVisible();
   await page.getByRole("button",{name:/Open .* rehearsal at 0:05/}).click();
   await expect.poll(()=>a.evaluate(el=>(el as HTMLAudioElement).currentTime)).toBeCloseTo(5);
   await expect(report.getByText("First chart · 0:30",{exact:true})).toBeVisible();

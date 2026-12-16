@@ -4,10 +4,11 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { AUTH_ENABLED, BeforeSongbookSwitchEvent, getSnapshot, subscribe } from "@/lib/auth";
 import { songbookScopeIsCurrent } from "@/lib/songbook-storage";
 import { useScoreStore } from "@/store/score-store";
-import { appendChunk, appendEvent, chooseRecordingMime, deleteLocalRehearsal, elapsedLabel, listRehearsals,
+import { appendChunk, appendEvent, chooseRecordingMime, discardBackedUpAudio, elapsedLabel, listRehearsals,
   MAX_REHEARSAL_BYTES, putSession, readAudio, readEventLog, recordingExtension,
   type RehearsalEvent, type RehearsalMarker, type RehearsalPerformControls, type RehearsalSession } from "@/lib/rehearsal-recording";
 import {readPerformRehearsalSection} from "@/lib/rehearsal-chart-jump";
+import {watchRehearsalPeaks} from "@/lib/rehearsal-peaks";
 import RehearsalReview from "@/components/RehearsalReview";
 import { backupRehearsal, loadCombinedReview, REHEARSAL_CLOUD_ENABLED } from "@/lib/rehearsal-cloud";
 
@@ -58,12 +59,12 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   const [resumeReview,setResumeReview]=useState<RehearsalView|null>(null);
   const [phase,setPhase]=useState<Phase>("idle");
   const [elapsed,setElapsed]=useState(0);
-  const [savedThisSession,setSavedThisSession]=useState(false);
+  const [currentRehearsal,setCurrentRehearsal]=useState<{owner:string;id:string}|null>(null);
+  const continuingId=currentRehearsal?.owner===owner?currentRehearsal?.id:undefined;
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
   const [sessions,setSessions]=useState<RehearsalSession[]>([]);
   const [uploading,setUploading]=useState<string|null>(null);
-  const [autoBackup,setAutoBackup]=useState(REHEARSAL_CLOUD_ENABLED);
   const [logActivity,setLogActivity]=useState(true);
   const [keepAwake,setKeepAwake]=useState(true);
   const active=useRef<Active|null>(null);
@@ -127,20 +128,19 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
       if (mounted.current && currentOwner()===account) setSessions(rows);
     } catch(e) {if(mounted.current) setError(errorText(e));}
   };
-  const syncPending=async(account:string, manualId?:string) => {
+  const syncPending=async(account:string, manualId:string) => {
     if (!REHEARSAL_CLOUD_ENABLED || uploadingRef.current || active.current || starting.current || currentOwner()!==account) return;
     uploadingRef.current=true;
-    if (manualId && mounted.current) {setError("");setNotice("");}
+    if (mounted.current) {setError("");setNotice("");}
     try {
       const rows=await listRehearsals(account);
       for(const s of rows) {
-        if(s.owner!==account || (manualId ? s.id!==manualId : !s.autoBackup) || s.cloud==="saved" || s.state==="recording" || !s.bytes) continue;
+        if(s.owner!==account || s.id!==manualId || s.cloud==="saved" || s.state==="recording" || !s.bytes) continue;
         if(currentOwner()!==account || active.current || starting.current) break;
         if(mounted.current) setUploading(s.id);
-        await backupRehearsal(s, manualId ? "manual" : "auto");
-        if(manualId && mounted.current && currentOwner()===account) setNotice("Recording backed up to private S3.");
+        await backupRehearsal(s, "manual");
+        if(mounted.current && currentOwner()===account) setNotice("Recording backed up to private S3.");
       }
-      if(!manualId && mounted.current && currentOwner()===account) setNotice("Cloud backups checked.");
     } catch(e) {if(mounted.current) setError(errorText(e));}
     finally {
       uploadingRef.current=false;
@@ -180,11 +180,11 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   const newTake=useCallback(()=>{setOpen(true);setConsent(false);},[]);
   useEffect(()=>{
     const live=phase==="recording"||phase==="paused"||phase==="stopping";
-    onControlsReady?.(live||phase==="idle"&&savedThisSession ? {
+    onControlsReady?.(live||phase==="idle"&&continuingId ? {
       phase:live?phase:"saved",togglePause,stop,newTake,
     }:null);
     return()=>onControlsReady?.(null);
-  },[phase,savedThisSession,onControlsReady,togglePause,stop,newTake]);
+  },[phase,continuingId,onControlsReady,togglePause,stop,newTake]);
   useEffect(()=>{
     mounted.current=true;
     return ()=>{
@@ -207,10 +207,6 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   useEffect(()=>{
     if(!owner) return;
     void refresh(owner);
-    void syncPending(owner);
-    const online=()=>{void syncPending(owner);};
-    window.addEventListener("online",online);
-    return ()=>window.removeEventListener("online",online);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[owner]);
   useEffect(()=>{
@@ -232,7 +228,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
     return ()=>{window.clearInterval(t);window.removeEventListener("beforeunload",warn);};
   },[phase]);
 
-  const start=async()=>{
+  const start=async(rehearsalId?:string)=>{
     if(starting.current || active.current || !consent) return;
     const account=currentOwner();
     if(!account){setError("Open your signed-in songbook first.");return;}
@@ -249,14 +245,15 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
       const mime=chooseRecordingMime(m=>MediaRecorder.isTypeSupported(m));
       const recorder=new MediaRecorder(stream,{audioBitsPerSecond:160000,...(mime?{mimeType:mime}:{})});
       const baseMime=recorder.mimeType.split(";")[0] || mime?.split(";")[0] || "audio/webm";
-      const session:RehearsalSession={id:crypto.randomUUID(),owner:account,startedAt:Date.now(),mimeType:baseMime,
+      const session:RehearsalSession={id:crypto.randomUUID(),owner:account,rehearsalId:rehearsalId??crypto.randomUUID(),startedAt:Date.now(),mimeType:baseMime,
         bitrate:recorder.audioBitsPerSecond||160000,state:"recording",bytes:0,chunks:0,
-        autoBackup:autoBackup&&REHEARSAL_CLOUD_ENABLED,cloud:autoBackup&&REHEARSAL_CLOUD_ENABLED?"pending":undefined};
+        autoBackup:false};
       await putSession(session);created=session;
       if(!mounted.current || currentOwner()!==account) throw new Error("Account changed; recording cancelled.");
       const a:Active={session,recorder,stream,origin:performance.now(),pausedAt:null,queue:Promise.resolve(),seq:0,failure:"",
         cleanup:()=>{},log:async()=>false};
       active.current=a;
+      let peaks:ReturnType<typeof watchRehearsalPeaks>;
       let logFailed=false, lastScroll=-Infinity;
       const fail=(message:string)=>{a.failure=message;if(mounted.current)setError(message);stop();};
       a.log=(event)=>{
@@ -284,7 +281,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
             return;
           }
           // Snapshot metadata and commit it atomically with this chunk.
-          const next={...a.session,bytes:a.session.bytes+blob.size,chunks:a.session.chunks+1};
+          const next={...a.session,bytes:a.session.bytes+blob.size,chunks:a.session.chunks+1,waveformPeaks:peaks?.snapshot()};
           await appendChunk(next,a.session.chunks,blob);
           a.session=next;
         }).catch(e=>fail("Local audio write failed: "+errorText(e)+". Earlier chunks may be recoverable."));
@@ -317,6 +314,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
       document.addEventListener("scroll",scroll,true);
       stream.getTracks().forEach(t=>t.addEventListener("ended",ended));
       a.cleanup=()=>{
+        peaks?.stop();
         unsubscribe();
         document.removeEventListener("visibilitychange",visibility);
         document.removeEventListener("scroll",scroll,true);
@@ -329,12 +327,12 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
         if(mounted.current)setPhase("stopping");
         void (async()=>{
           await a.queue;
-          const saved:RehearsalSession={...a.session,endedAt:Date.now(),state:a.failure?"interrupted":"complete",error:a.failure||(logFailed?"Activity log incomplete":undefined)};
+          const saved:RehearsalSession={...a.session,waveformPeaks:peaks?.snapshot(),endedAt:Date.now(),state:a.failure?"interrupted":"complete",error:a.failure||(logFailed?"Activity log incomplete":undefined)};
           try {
             await putSession(saved);
             if(mounted.current&&currentOwner()===account) {
-              if(saved.bytes)setSavedThisSession(true);
-              setNotice(saved.bytes?"Recording saved locally. Export a copy or leave Charts open for backup.":"No audio data was captured.");
+              if(saved.bytes && saved.rehearsalId)setCurrentRehearsal({owner:account,id:saved.rehearsalId});
+              setNotice(saved.bytes?"Take saved on this device. Back up now when you’re on Wi-Fi.":"No audio data was captured.");
               setOpen(true);
             }
           }catch(e){if(mounted.current)setError("Could not finalize recording: "+errorText(e));}
@@ -342,12 +340,12 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
             if(active.current===a)active.current=null;
             if(mounted.current)setPhase("idle");
             await refresh(account);
-            if(saved.autoBackup&&saved.bytes&&currentOwner()===account)void syncPending(account);
           }
         })();
       };
       recorder.start(5000);
       a.origin=performance.now();
+      peaks=watchRehearsalPeaks(a.stream,()=>a.recorder.state==="recording"?audioElapsed(a):null);
       a.log(chartEvent());
       setConsent(false);setPhase("recording");setOpen(false);
       void requestWake();
@@ -361,21 +359,11 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   };
 
   const exportFile=async(s:RehearsalSession,log:boolean)=>{
-    if(currentOwner()!==s.owner)return;
+    if(currentOwner()!==s.owner||(!log&&s.localAudioRemoved))return;
     try {
       const blob=log?await readEventLog(s.owner,s.id):await readAudio(s.owner,s.id);
       if(currentOwner()!==s.owner)return;
       download(blob,filename(s)+(log?"-activity.json":"."+recordingExtension(s.mimeType)));
-    }catch(e){setError(errorText(e));}
-  };
-  const removeBackedUpTake=async(s:RehearsalSession)=>{
-    if(currentOwner()!==s.owner||s.state==="recording"||s.cloud!=="saved"||active.current||starting.current)return;
-    if(!confirm("Remove the rehearsal from "+new Date(s.startedAt).toLocaleString()+" from this device? Its verified private backup will remain."))return;
-    if(currentOwner()!==s.owner||active.current||starting.current)return;
-    try{
-      await deleteLocalRehearsal(s.owner,s.id);
-      if(currentOwner()===s.owner)setNotice("Removed from this device. The private backup was kept.");
-      await refresh(s.owner);
     }catch(e){setError(errorText(e));}
   };
   const recover=async(s:RehearsalSession)=>{
@@ -384,11 +372,19 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
     try{
       await putSession({...s,state:"interrupted",endedAt:Date.now(),error:"Recovered incomplete recording."});
       await refresh(s.owner);
-      if(s.autoBackup)void syncPending(s.owner);
     }catch(e){setError(errorText(e));}
   };
   const activeNow=phase==="recording"||phase==="paused"||phase==="stopping";
   const rows=owner?sessions.filter(s=>s.owner===owner):[];
+  const groups = new Map<string,RehearsalSession[]>();
+  for (const row of rows) {
+    const key = row.rehearsalId ?? row.id;
+    const group = groups.get(key) ?? [];
+    group.unshift(row);
+    groups.set(key,group);
+  }
+  const siblingTakes=review?.session.rehearsalId
+    ? (groups.get(review.session.rehearsalId)??[]).filter(s=>s.bytes>0&&s.state!=="recording") : [];
   if(!owner&&!activeNow)return null;
   const enterReview=(session:RehearsalSession,atMs=0)=>{
     if(currentOwner()!==session.owner || phase!=="idle")return;
@@ -399,6 +395,19 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   const showReview=review&&review.session.owner===owner&&phase==="idle";
   return (<>
     {showReview&&<RehearsalReview key={review.session.id+":"+review.atMs} session={review.session} initialMs={review.atMs} combined={review.combined}
+      onRemoveLocal={async()=>{
+        const s=review.session;
+        if(currentOwner()!==s.owner||active.current||starting.current)throw new Error("This recording is no longer available.");
+        await discardBackedUpAudio(s.owner,s.id);
+        if(currentOwner()!==s.owner)return;
+        setReview(value=>value?.session.id===s.id?{...value,session:{...value.session,chunks:0,localAudioRemoved:true}}:value);
+        await refresh(s.owner);
+      }}
+      takeNavigation={siblingTakes.length>1?<nav aria-label="Full rehearsal takes" className="flex flex-wrap gap-2">
+        {siblingTakes.map((take,i)=><button type="button" key={take.id} aria-current={take.id===review.session.id?"true":undefined}
+          className={control+(take.id===review.session.id?" bg-blue-700 text-white":" border text-blue-700")}
+          onClick={()=>enterReview(take)}>Full Take {i+1}</button>)}
+      </nav>:undefined}
       close={()=>{setReview(null);setOpen(true);}} onOpen={enterReview}
       onJump={(atMs)=>{setReview(null);setOpen(false);setResumeReview({...review,atMs});}}/>}
     {/* In Edit, leave the feedback button below this launcher. In Perform,
@@ -418,25 +427,41 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
               </label>
             <label className="flex items-center gap-2 min-h-11 text-sm"><input type="checkbox" checked={logActivity} onChange={e=>setLogActivity(e.target.checked)}/> Record chart activity for later alignment</label>
             <label className="flex items-center gap-2 min-h-11 text-sm"><input type="checkbox" checked={keepAwake} onChange={e=>setKeepAwake(e.target.checked)}/> Keep screen awake (if supported)</label>
-            {REHEARSAL_CLOUD_ENABLED&&<label className="flex items-center gap-2 min-h-11 text-sm"><input type="checkbox" checked={autoBackup} onChange={e=>setAutoBackup(e.target.checked)}/> Automatically back up to private S3 after Stop</label>}
             </fieldset>
-            <button className={control+" bg-red-600 text-white w-full disabled:opacity-50"} disabled={!consent||combinedBusy} onClick={()=>void start()}>● Start rehearsal</button>
+            {continuingId&&<button className={control+" bg-red-600 text-white w-full disabled:opacity-50"} disabled={!consent||combinedBusy}
+              onClick={()=>void start(continuingId)}>Start another take in this rehearsal</button>}
+            <button className={control+(continuingId?" border":" bg-red-600 text-white")+" w-full disabled:opacity-50"} disabled={!consent||combinedBusy} onClick={()=>void start()}>● {continuingId?"Start a new rehearsal":"Start rehearsal"}</button>
           </>}
           {activeNow&&<div className="flex flex-wrap gap-2"><button className={control+" bg-gray-100"} disabled={phase==="stopping"} onClick={togglePause}>{phase==="paused"?"Resume":"Pause"}</button><button className={control+" bg-red-600 text-white"} disabled={phase==="stopping"} onClick={stop}>Stop &amp; save</button><button className={control+" bg-gray-100"} disabled={phase!=="recording"} onClick={()=>void mark().then(saved=>{if(saved)setNotice("Spot marked.");})}>Mark this spot</button></div>}
           {combinedBusy&&<p role="status" className="text-sm">Opening private rehearsal report…</p>}
           {recentCombined&&owner&&phase==="idle"&&<button className={control+" border border-gray-200 text-blue-700"} disabled={combinedBusy} onClick={()=>void openCombined(owner,recentCombined)}>Open combined rehearsal report</button>}
           {error&&<p role="alert" className="text-sm text-red-700">{error}</p>}
           {notice&&<p role="status" className="text-sm text-gray-600">{notice}</p>}
-          <div className="border-t border-gray-200 pt-2 flex items-center justify-between"><h3 className="text-sm font-medium">Recordings on this device</h3>
-            {REHEARSAL_CLOUD_ENABLED&&<button className={control+" text-blue-700"} disabled={!!uploading||phase!=="idle"} onClick={()=>owner&&void syncPending(owner)}>Retry backup</button>}</div>
+          <h3 className="border-t border-gray-200 pt-2 text-sm font-medium">Rehearsals on this device</h3>
+          {REHEARSAL_CLOUD_ENABLED&&rows.some(s=>s.cloud!=="saved"&&s.bytes>0)&&<p className="text-xs text-gray-600">Back up manually on Wi-Fi to avoid using cellular data.</p>}
           {!rows.length&&<p className="text-xs text-gray-500">Your recordings will appear here. Export originals to Files for a durable backup.</p>}
-          {rows.map(s=><div key={s.id} className="border rounded-lg p-2">
-            <div className="text-sm font-medium">{new Date(s.startedAt).toLocaleString()}</div>
-            <div className="text-xs text-gray-500">{(s.bytes/1e6).toFixed(1)} MB · {s.state==="recording"?"Unfinished":s.state} · {uploading===s.id?"Uploading…":s.cloud==="saved"?"S3 verified":s.autoBackup?"Backup pending":"Local only"}</div>
-            {s.error&&<div className="text-xs text-amber-700">{s.error}</div>}
-            {s.state==="recording"&&s.id!==active.current?.session.id&&<button className={control+" text-amber-700"} onClick={()=>void recover(s)}>Recover</button>}
-            {s.state!=="recording"&&s.bytes>0&&<div className="flex flex-wrap"><button className={control+" text-blue-700"} onClick={()=>enterReview(s)}>Rehearsal report</button><button className={control+" text-blue-700"} onClick={()=>void exportFile(s,false)}>Export audio</button><button className={control+" text-blue-700"} onClick={()=>void exportFile(s,true)}>Export activity log</button>{REHEARSAL_CLOUD_ENABLED && s.cloud!=="saved" && <button className={control+" text-blue-700 disabled:opacity-40"} disabled={!!uploading || phase!=="idle"} onClick={()=>void syncPending(s.owner,s.id)}>Back up now</button>}{s.cloud==="saved"&&phase==="idle"&&<button className={control+" text-slate-600"} onClick={()=>void removeBackedUpTake(s)}>Remove from this device</button>}</div>}
-          </div>)}
+          {[...groups].map(([key,takes])=>{
+            const playable=takes.find(s=>s.state!=="recording"&&s.bytes>0);
+            return <div key={key} className="border rounded-lg p-2">
+              <div className="text-sm font-medium">{new Date(takes[0].startedAt).toLocaleString()} · {takes.length} {takes.length===1?"take":"takes"}</div>
+              {playable&&<button className={control+" text-blue-700"} onClick={()=>enterReview(playable)}>Rehearsal report</button>}
+              {phase==="idle"&&playable?.rehearsalId&&key!==continuingId&&<button className={control+" text-blue-700"} onClick={()=>{
+                const account=currentOwner();if(account!==playable.owner)return;
+                setCurrentRehearsal({owner:account,id:key});setConsent(false);
+                document.querySelector("#rehearsal-recorder-panel")?.scrollTo(0,0);
+              }}>Continue this rehearsal</button>}
+              {takes.map((s,i)=><div key={s.id} className="border-t py-1">
+                <div className="text-xs text-gray-600">Take {i+1} · {(s.bytes/1e6).toFixed(1)} MB · {s.state==="recording"?"Unfinished":s.localAudioRemoved?"Device audio removed":"Saved on this device"}{uploading===s.id?" · Uploading…":s.cloud==="saved"?" · Backed up to S3":" · Not backed up"}</div>
+                {s.error&&<div className="text-xs text-amber-700">{s.error}</div>}
+                {s.state==="recording"&&s.id!==active.current?.session.id&&<button className={control+" text-amber-700"} onClick={()=>void recover(s)}>Recover</button>}
+                {s.state!=="recording"&&s.bytes>0&&<div className="flex flex-wrap">
+                  {!s.localAudioRemoved&&<button className={control+" text-blue-700"} onClick={()=>void exportFile(s,false)}>Export audio</button>}
+                  <button className={control+" text-blue-700"} onClick={()=>void exportFile(s,true)}>Export activity log</button>
+                  {REHEARSAL_CLOUD_ENABLED&&s.cloud!=="saved"&&<button className={control+" text-blue-700 disabled:opacity-40"} title="Use Wi-Fi to avoid cellular data" disabled={!!uploading||phase!=="idle"} onClick={()=>void syncPending(s.owner,s.id)}>Back up now</button>}
+                </div>}
+              </div>)}
+            </div>;
+          })}
         </section>
       )}
       <div className="flex items-center justify-end gap-2">

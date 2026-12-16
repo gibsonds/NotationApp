@@ -15,7 +15,7 @@ export default function PerformRehearsalMarker({ onMark,controls }: { onMark: ()
   const secondary="min-h-11 rounded-lg border border-gray-500 bg-gray-900/95 px-2 text-sm text-white shadow-lg focus-visible:outline-2 focus-visible:outline-white disabled:opacity-50";
   return (
     <div className="absolute bottom-[calc(7.5rem+env(safe-area-inset-bottom))] right-[max(0.75rem,env(safe-area-inset-right))] z-30 flex flex-col items-end gap-1.5">
-      {controls.phase==="saved"? <button className={secondary} type="button" onClick={controls.newTake}>New take</button> : <>
+      {controls.phase==="saved"? <button className={secondary} type="button" onClick={controls.newTake}>Start another take</button> : <>
       <button
         type="button" disabled={controls.phase!=="recording"} aria-label="Mark this spot" title="Mark this spot"
         className="flex min-h-11 items-center gap-1 rounded-lg border border-amber-300/50 bg-gray-900/95 px-2.5 text-sm font-medium text-amber-200 shadow-lg focus-visible:outline-2 focus-visible:outline-amber-300 disabled:opacity-50"

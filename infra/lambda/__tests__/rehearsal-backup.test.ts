@@ -2,7 +2,7 @@ import {afterEach,describe,expect,it,vi} from "vitest";
 vi.mock("@aws-sdk/credential-provider-node",()=>({
   defaultProvider:()=>async()=>({accessKeyId:"TESTACCESSKEY",secretAccessKey:"test-secret-not-a-real-credential"}),
 }));
-import {readCombinedReview,rehearsalBackup,recordingObjectKey,validateBackup} from "../rehearsal-backup";
+import {readCombinedReview,readTakeAudio,rehearsalBackup,recordingObjectKey,validateBackup} from "../rehearsal-backup";
 const id="12345678-1234-1234-1234-123456789abc";
 const request={kind:"audio",bytes:144000000,mimeType:"audio/mp4"};
 afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
@@ -75,4 +75,20 @@ describe("combined review retrieval",()=>{
     f.mockImplementation(async()=>new Response('{"format":"charts-rehearsal-v1"}',{headers:{"content-length":"32"}}));
     await expect(readCombinedReview("alice",id,{review:true})).rejects.toThrow();
   });
+});
+
+it("grants raw audio only after verifying the caller's exact backup",async()=>{
+  vi.stubEnv("REHEARSAL_BUCKET","notation-charts-rehearsals-test");
+  vi.stubEnv("AWS_REGION","us-east-1");
+  const spec={takeAudio:true,bytes:request.bytes,mimeType:request.mimeType};
+  const f=vi.fn().mockResolvedValueOnce(new Response(null,{status:200,headers:{"content-length":String(request.bytes),"content-type":request.mimeType}}))
+    .mockResolvedValueOnce(new Response(null,{status:403}));
+  vi.stubGlobal("fetch",f);
+  const {audioUrl}=await readTakeAudio("alice",id,spec);
+  const u=new URL(audioUrl);
+  expect(u.pathname).toBe("/"+recordingObjectKey("alice",id,validateBackup(id,request)));
+  expect(u.searchParams.get("X-Amz-Expires")).toBe("600");
+  expect(f.mock.calls[0][1].method).toBe("HEAD");
+  await expect(readTakeAudio("bob",id,spec)).rejects.toThrow("not been verified");
+  await expect(readTakeAudio("alice",id,{...spec,key:"other"})).rejects.toThrow("Unexpected");
 });

@@ -24,3 +24,26 @@ export function waveformPeaks(channels: readonly Float32Array[], bins = 144): nu
   }
   return peaks;
 }
+
+/** Resample bounded recording-time peaks for a seek window. Unknown buckets are not silence. */
+export function sampledPeakWindow(
+  evidence: { bucketMs: number; peaks: readonly (number | null)[] },
+  start: number, end: number, bins = 144,
+): (number|null)[] {
+  const {bucketMs,peaks}=evidence;
+  if (!Number.isFinite(bucketMs) || bucketMs <= 0 || !Number.isFinite(start) ||
+      start < 0 || !Number.isFinite(end) || end <= start || !Number.isInteger(bins) || bins<1 || bins>256 ||
+      !Array.isArray(peaks) || peaks.length>3600) return [];
+  const startMs = start*1000, windowMs=(end-start)*1000;
+  const count=Math.min(bins,Math.max(1,Math.ceil(windowMs/bucketMs)));
+  return Array.from({length:count},(_,i)=>{
+    const lo=Math.floor((startMs+windowMs*i/count)/bucketMs);
+    const hi=Math.min(peaks.length,Math.ceil((startMs+windowMs*(i+1)/count)/bucketMs));
+    let max:number|null=null;
+    for(let j=lo;j<hi;j++){
+      const amp=peaks[j];
+      if(typeof amp==="number" && Number.isFinite(amp) && amp>=0 && amp<=1)max=Math.max(max??0,amp);
+    }
+    return max;
+  });
+}

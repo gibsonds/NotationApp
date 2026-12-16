@@ -95,9 +95,10 @@ test("mark a chart section with one tap in Perform and retrieve it from the save
   await expect(perform.getByText("Play this part", { exact: true })).toBeVisible();
   await perform.getByRole("button", { name: "Stop & save" }).click();
   await expect(page.getByRole("button", { name: "Export activity log" })).toBeVisible();
-  await expect(perform.getByRole("button",{name:"New take",exact:true})).toBeVisible();
+  await expect(perform.getByRole("button",{name:"Start another take",exact:true})).toBeVisible();
   await expect(marker).toHaveCount(0);
-  await expect(start).toBeDisabled();
+  const continueTake=panel.getByRole("button",{name:"Start another take in this rehearsal"});
+  await expect(continueTake).toBeDisabled();
   const events = await page.evaluate(() => new Promise<Array<Record<string, unknown>>>((resolve, reject) => {
     const db = indexedDB.open("charts-rehearsal-v1");
     db.onerror = () => reject(db.error);
@@ -120,4 +121,14 @@ test("mark a chart section with one tap in Perform and retrieve it from the save
     chartId: "take-chart", title: "Rehearsal marker test", sectionId: "verse-id", sectionLabel: "Verse 1",
     elapsedMs: expect.any(Number),
   });
+  await panel.getByRole("checkbox",{name:/Everyone agrees to record/}).check();
+  await continueTake.click();
+  await perform.getByRole("button",{name:"Stop & save",exact:true}).click();
+  await expect(panel.getByText(/ · 2 takes/)).toBeVisible();
+  await expect(panel.getByRole("button",{name:"Rehearsal report",exact:true})).toHaveCount(1);
+  await panel.getByRole("button",{name:"Rehearsal report",exact:true}).click();
+  const nav=page.getByRole("navigation",{name:"Full rehearsal takes"});
+  await expect(nav.getByRole("button",{name:"Full Take 1"})).toHaveAttribute("aria-current","true");
+  await nav.getByRole("button",{name:"Full Take 2"}).click();
+  await expect(nav.getByRole("button",{name:"Full Take 2"})).toHaveAttribute("aria-current","true");
 });

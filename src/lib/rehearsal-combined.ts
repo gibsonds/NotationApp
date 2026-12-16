@@ -9,14 +9,16 @@ const event=z.object({kind:z.enum(["chart","scroll","visibility","marker","stop"
   seq:z.number().int().positive(),elapsedMs:ms,wallTime:z.number().int().positive(),chartId:id.optional(),
   title:z.string().max(240).optional(),bookId:id.optional(),sectionId:id.optional(),sectionLabel:z.string().max(240).optional(),
   position:z.number().optional(),hidden:z.boolean().optional()});
-const finding=z.object({atMs:ms,category:z.enum(["Change","Work on","App feedback","Excerpt"]),text:z.string().min(1).max(500),
+const finding=z.object({atMs:ms,category:z.enum(["Change","Work on","App feedback","Excerpt","Spoken comment"]),text:z.string().min(1).max(500),
   fromMs:ms.optional(),toMs:ms.optional()});
 const tempo=z.object({title:z.string().min(1).max(240),value:z.string().min(1).max(40),fromMs:ms,toMs:ms});
 export const combinedReviewSchema=z.object({format:z.literal("charts-combined-review-v1"),id:combinedReviewId,title:z.string().min(1).max(120),
   startedAt:z.number().int().positive(),endedAt:z.number().int().positive(),durationMs:ms,joinMs:ms,bytes:z.number().int().positive().max(512*1024*1024),
+  played:z.array(z.object({title:z.string().min(1).max(240),startMs:ms,endMs:ms})).max(150).optional(),
   events:z.array(event).max(4000),findings:z.array(finding).max(100),tempos:z.array(tempo).max(100)}).refine(m=>
     m.joinMs>0 && m.joinMs<m.durationMs && m.endedAt>=m.startedAt &&
     m.events.every((e,i)=>e.sessionId===m.id && e.elapsedMs<=m.durationMs && (!i || e.seq>m.events[i-1].seq)) &&
+    (m.played??[]).every(p=>p.startMs<p.endMs && p.endMs<=m.durationMs) &&
     m.findings.every(n=>n.atMs<=m.durationMs && (n.fromMs===undefined&&n.toMs===undefined ||
         n.fromMs!==undefined&&n.toMs!==undefined&&n.fromMs<n.toMs&&n.toMs<=m.durationMs)) &&
     m.tempos.every(t=>t.fromMs<t.toMs&&t.toMs<=m.durationMs));

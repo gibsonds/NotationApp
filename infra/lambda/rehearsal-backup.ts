@@ -77,6 +77,20 @@ export async function readCombinedReview(sub:string,id:string,body:Record<string
   return {manifest,audioUrl:"https://"+hostname+mediaPath+"?"+buildQueryString(grant.query??{})};
 }
 
+export async function readTakeAudio(sub:string,id:string,body:Record<string,unknown>) {
+  const {takeAudio,...fields}=body;
+  if(takeAudio!==true||Object.keys(fields).some(key=>key!=="bytes"&&key!=="mimeType"))
+    throw new RequestError(400,"Unexpected take audio field.");
+  const spec=validateBackup(id,{...fields,kind:"audio",verifyOnly:true});
+  await rehearsalBackup(sub,id,{...fields,kind:"audio",verifyOnly:true});
+  const {hostname,signer}=rehearsalOrigin();
+  const path="/"+recordingObjectKey(sub,id,spec);
+  const grant=await signer.presign(new HttpRequest({method:"GET",protocol:"https:",hostname,path,
+    query:{"response-cache-control":"private, no-store"},
+    headers:{host:hostname,"x-amz-content-sha256":"UNSIGNED-PAYLOAD"}}),{expiresIn:600});
+  return {audioUrl:"https://"+hostname+path+"?"+buildQueryString(grant.query??{})};
+}
+
 export async function rehearsalBackup(sub:string,id:string,body:Record<string,unknown>) {
   const spec=validateBackup(id,body);
   const {hostname,signer}=rehearsalOrigin();
