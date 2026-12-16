@@ -1,6 +1,6 @@
 "use client";
 import { AUTH_ENABLED, COOKIE_SESSIONS, browserRequestHeaders, getAccessToken, getSnapshot } from "@/lib/auth";
-import { readAudio, readEventLog, putSession, type RehearsalSession } from "@/lib/rehearsal-recording";
+import { MAX_REHEARSAL_BYTES, readAudio, readEventLog, putSession, type RehearsalSession } from "@/lib/rehearsal-recording";
 
 import {combinedReviewId,combinedReviewSchema,privateReviewAudioUrl} from "./rehearsal-combined";
 
@@ -87,7 +87,7 @@ export async function loadCombinedAudio(owner:string,id:string,signal:AbortSigna
 }
 
 /** An owner-only, expiring direct-audio URL. Do not persist it or send it in analytics. */
-export async function loadTakeAudioUrl(session:RehearsalSession,signal:AbortSignal):Promise<string> {
+async function loadTakeAudioUrl(session:RehearsalSession,signal:AbortSignal):Promise<string> {
   assertOwner(session.owner);
   if(session.cloud!=="saved")throw new Error("Back up this take first.");
   const token=await getAccessToken();
@@ -108,4 +108,25 @@ export async function loadTakeAudioUrl(session:RehearsalSession,signal:AbortSign
      !new RegExp("^/accounts/[a-f0-9]{64}/rehearsals/"+id+"/recording\\.(m4a|webm|ogg|wav|mp3|aac)$").test(u.pathname))
     throw new Error("Unexpected private audio location.");
   return u.href;
+}
+
+// Charts permits the archive only in connect-src, never directly in media-src.
+// Keep the same CSP and play a bounded, verified blob rather than the signed URL.
+export async function loadTakeAudio(session:RehearsalSession,signal:AbortSignal):Promise<Blob> {
+  if(!Number.isSafeInteger(session.bytes)||session.bytes<=0||session.bytes>MAX_REHEARSAL_BYTES)
+    throw new Error("This take has an unexpected size. The local copy is unchanged.");
+  const url=await loadTakeAudioUrl(session,signal);
+  assertOwner(session.owner);
+  const response=await fetch(url,{credentials:"omit",redirect:"error",cache:"no-store",referrerPolicy:"no-referrer",signal});
+  assertOwner(session.owner);
+  if(!response.ok||Number(response.headers.get("content-length"))!==session.bytes||
+     response.headers.get("content-type")?.toLowerCase()!==session.mimeType.toLowerCase()){
+    await response.body?.cancel();
+    throw new Error("The private backup did not match this take. The local copy is unchanged.");
+  }
+  const audio=await response.blob();
+  assertOwner(session.owner);
+  if(audio.size!==session.bytes||audio.type.toLowerCase()!==session.mimeType.toLowerCase())
+    throw new Error("The private backup did not match this take. The local copy is unchanged.");
+  return audio;
 }
