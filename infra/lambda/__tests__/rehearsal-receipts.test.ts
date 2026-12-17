@@ -28,3 +28,17 @@ it("derives each catalog and cursor scope from the authenticated caller", async 
   expect(scoped.ExclusiveStartKey).toEqual({pk:scoped.ExpressionAttributeValues[":owner"],sk:id});
   await expect(listRehearsalReceipts("alice","outside-partition")).rejects.toThrow("Invalid report cursor");
 });
+
+it("accepts identical retries without overwriting a conflicting rehearsal receipt", async ()=>{
+  await expect(saveRehearsalReceipt("alice",id,request)).resolves.toEqual({ready:true});
+  const command=mock.ddb.mock.calls[0][0].input;
+  expect(command.ConditionExpression).toContain("attribute_not_exists(#pk) OR");
+  expect(command.ConditionExpression).toContain("#group = :group");
+  expect(command.ExpressionAttributeValues[":group"]).toBe(id);
+  expect(command.ExpressionAttributeValues[":v0"]).toBe(request.startedAt);
+  mock.ddb.mockRejectedValueOnce(Object.assign(new Error("conditional write"),{name:"ConditionalCheckFailedException"}));
+  await expect(saveRehearsalReceipt("alice",id,{...request,startedAt:2})).rejects.toThrow("already indexed");
+  const {rehearsalId:_,...ungrouped}=request;
+  await saveRehearsalReceipt("alice",id,ungrouped);
+  expect(mock.ddb.mock.calls.at(-1)?.[0].input.ConditionExpression).toContain("attribute_not_exists(#group)");
+});

@@ -21,7 +21,28 @@ export async function saveRehearsalReceipt(sub:string,id:string,body:Record<stri
     ...(typeof rehearsalId==="string"?{rehearsalId:rehearsalId.toLowerCase()}:{})};
   // One idempotent row per authenticated owner and take. Never read another
   // partition, store presigned URLs, or enumerate objects in S3.
-  await ddb.send(new PutCommand({TableName:TABLE,Item:{pk:pkFor(sub),sk:report.id,...report}}));
+  // Retries must not move a verified take to a different rehearsal or
+  // silently replace its original timestamps. The equality branch accepts
+  // a repeated backup or a receipt restored from the same archived metadata.
+  const fields=["startedAt","endedAt","bytes","mimeType","eventsBytes"] as const;
+  const names:Record<string,string>={"#pk":"pk","#group":"rehearsalId"};
+  const values:Record<string,string|number>={};
+  const same=fields.map((field,i)=>{
+    names["#f"+i]=field; values[":v"+i]=report[field];
+    return "#f"+i+" = :v"+i;
+  });
+  if("rehearsalId" in report&&report.rehearsalId) {
+    values[":group"]=report.rehearsalId; same.push("#group = :group");
+  } else same.push("attribute_not_exists(#group)");
+  try {
+    await ddb.send(new PutCommand({TableName:TABLE,Item:{pk:pkFor(sub),sk:report.id,...report},
+      ConditionExpression:"attribute_not_exists(#pk) OR ("+same.join(" AND ")+")",
+      ExpressionAttributeNames:names,ExpressionAttributeValues:values}));
+  } catch(error) {
+    if((error as {name?:string})?.name==="ConditionalCheckFailedException")
+      throw new RequestError(409,"This take is already indexed with different report details.");
+    throw error;
+  }
   return {ready:true};
 }
 export async function listRehearsalReceipts(sub:string, cursor?:string) {
