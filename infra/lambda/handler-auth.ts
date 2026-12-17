@@ -4,8 +4,8 @@
  * Every production data route requires a revocable HttpOnly session and a
  * songbook membership at a sufficient role:
  *   viewer → GET; editor → + PUT/POST; owner → + DELETE, members, invites.
- * The only unauthenticated routes are the /oauth broker pair, which is how
- * a session begins.
+ * Sign-in broker routes and the explicit rehearsal-share redemption sentinel
+ * are unauthenticated; the latter requires a valid owner-issued capability.
  *
  * The legacy handler.ts / repo.ts are untouched — this file serves the new
  * stack only.
@@ -17,6 +17,7 @@ import { emailInvitesEnabled, mailConfig, sendInvitation } from './invitation-ma
 import { normalizeMailbox } from './verified-mailbox';
 import { readCombinedReview, readTakeAudio, readTakeEvents, rehearsalBackup } from "./rehearsal-backup";
 import { listRehearsalReceipts,saveRehearsalReceipt } from "./rehearsal-receipts";
+import {manageRehearsalShare,redeemRehearsalShare} from "./rehearsal-share";
 import { exchangeCode } from "./oauth-broker";
 import { ImportClaimedError, importDevice } from "./import";
 import {
@@ -115,6 +116,17 @@ export const handler = async (
     }
     if (route === "POST /oauth/refresh") return json(410, { error: "Reload Charts to use secure sessions." });
 
+    if(route==="POST /rehearsals/{id}/backup"&&p.id==="shared-listen"){
+      // This reserved identifier can only redeem an already-issued share.
+      // It can never make, edit, or enumerate account data.
+      if(process.env.COOKIE_SESSIONS!=="1")assertBrowserRequest(event);
+      const out=await redeemRehearsalShare(parseBody(event),event.requestContext.http.sourceIp);
+      if("report" in out)return json(200,out.report);
+      return {statusCode:206,isBase64Encoded:true,body:out.audio.toString("base64"),headers:{
+        "content-type":out.mimeType,"content-range":out.range,"accept-ranges":"bytes","cache-control":"private, no-store",
+        "x-content-type-options":"nosniff","referrer-policy":"no-referrer",
+      }};
+    }
     // ── Everything else requires a verified user ──────────────────────────
     const user = process.env.COOKIE_SESSIONS === "1" ? await sessionUser(event) : await requireUser(event.headers);
     await limitOperation(user.sub, "requests", 300, 60);
@@ -153,6 +165,11 @@ export const handler = async (
 
       case "POST /rehearsals/{id}/backup": {
         const b=parseBody(event);
+        if(p.id==="share-owner"){
+          await limitOperation(user.sub,"rehearsal-share-owner",30,3600);
+          if(b.share==="create")await limitOperation(user.sub,"rehearsal-share-create",8,86400);
+          return json(200,await manageRehearsalShare(user.sub,b));
+        }
         if(p.id==="catalog"){
           if(b.catalog!==true||Object.keys(b).some(key=>key!=="catalog"&&key!=="cursor")||
              (b.cursor!==undefined&&typeof b.cursor!=="string"))
