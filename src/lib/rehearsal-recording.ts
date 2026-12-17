@@ -28,7 +28,7 @@ export interface RehearsalEvent {
   seq: number;
   elapsedMs: number;
   wallTime: number;
-  kind: "chart" | "scroll" | "visibility" | "marker" | "stop";
+  kind: "chart" | "scroll" | "visibility" | "marker" | "stop" | "outside-chart" | "back-in-charts";
   chartId?: string;
   title?: string;
   bookId?: string;
@@ -41,6 +41,8 @@ export type RehearsalMarker = (section?: Pick<RehearsalEvent,"sectionId"|"sectio
 export type RehearsalPerformControls = {
   phase: "recording"|"paused"|"stopping"|"saved";
   togglePause:()=>void;
+  outsideChart:boolean;
+  toggleOutsideChart:()=>void;
   stop:()=>void;
   newTake:()=>void;
 };

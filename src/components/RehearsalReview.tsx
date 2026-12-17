@@ -123,6 +123,7 @@ export default function RehearsalReview({session,initialMs,combined,takeNavigati
   const spoken=combined?.findings.filter(n=>n.category==="Spoken comment")??[];
   const historySong=timeline.songs[historyIndex]?.spans[0];
   const timeMs=Math.round(time*1000);
+  const outsideAtPlayhead=timeline.outsideCharts.some(s=>timeMs>=s.startMs&&timeMs<s.endMs);
   const activeChart=timeline.spans.find(s=>!s.setlist&&timeMs>=s.startMs&&timeMs<s.endMs);
   const cue=activeChart?rehearsalSectionAt(activity,activeChart,timeMs):undefined;
   const updateDuration=(el:HTMLAudioElement)=>{
@@ -282,13 +283,19 @@ export default function RehearsalReview({session,initialMs,combined,takeNavigati
           </>}
         </div>
         <div className="flex flex-wrap items-center gap-x-2 border-t border-slate-100 pt-2">
-          <p className="mr-auto text-sm text-slate-600">{activeChart ? <><span className="font-medium text-slate-950">{activeChart.title}</span>{cue?.sectionLabel?" · "+cue.sectionLabel:" · chart open at playhead"}</> : "No song chart logged at the playhead"}</p>
+          <p className="mr-auto text-sm text-slate-600">{activeChart ? <><span className="font-medium text-slate-950">{activeChart.title}</span>{cue?.sectionLabel?" · "+cue.sectionLabel:" · chart open at playhead"}</> : outsideAtPlayhead?"Outside Charts at playhead":"No song chart logged at the playhead"}</p>
           <button className={action+" disabled:opacity-40"} disabled={!activeChart?.chartId} onClick={()=>jump(false)}>Jump to chart</button>
           <button className={action+" disabled:opacity-40"} disabled={!activeChart?.chartId} onClick={()=>jump(true)}>Add chart annotation</button>
         </div>
         <p className="text-xs text-slate-500">Chart jumps use recorded navigation. A section is shown only when known; the audio itself isn’t aligned to individual bars.</p>
       </section>
       <div className="grid gap-5 lg:grid-cols-2">
+        {timeline.outsideCharts.length>0&&<section aria-label="Outside Charts" className="space-y-2 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
+          <h2 className="font-semibold">Outside Charts</h2>
+          <p className="text-sm text-slate-600">These sections were marked as using an outside chart. They aren’t assigned to the chart left open in Charts.</p>
+          {timeline.outsideCharts.map((span,i)=><button key={i} className={action+" block"} disabled={!src}
+            onClick={()=>play(span.startMs,span.endMs)}>▶ {reviewTime(span.startMs)}–{reviewTime(span.endMs)}</button>)}
+        </section>}
         <section aria-label="Songs and history" className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
           <div><h2 className="font-semibold">Songs and time on chart</h2><p className="text-xs text-slate-500">Time the chart was open, not confirmed playing time.</p></div>
           {!timeline.songs.length&&<p className="text-sm text-slate-600">No chart switches were recorded. You can still review the audio and add notes.</p>}

@@ -10,18 +10,36 @@ export function rehearsalTimeline(events: RecordedEvent[], durationMs: number) {
   const duration = Math.max(0, Number.isFinite(durationMs) ? durationMs : 0);
   const sorted = events.filter(e=>Number.isFinite(e.elapsedMs) && e.elapsedMs>=0 && e.elapsedMs<=duration)
     .sort((a,b)=>a.elapsedMs-b.elapsedMs||a.seq-b.seq);
-  const charts: RecordedEvent[] = [];
+  const boundaries: RecordedEvent[] = [];
+  const outsideCharts: {startMs:number;endMs:number}[]=[];
+  let outsideStart:number|undefined;
   for (const e of sorted) {
-    if (e.kind!=="chart" || !e.title?.trim()) continue;
-    const last=charts.at(-1);
-    if(last && last.title===e.title && last.bookId===e.bookId && e.elapsedMs-last.elapsedMs<=250) {
-      charts[charts.length-1]={...e,elapsedMs:last.elapsedMs};
-    } else if(!last || last.title!==e.title || last.chartId!==e.chartId || last.bookId!==e.bookId) {
-      charts.push(e);
+    if(e.kind==="outside-chart"){
+      if(outsideStart===undefined){outsideStart=e.elapsedMs;boundaries.push(e);}
+      continue;
+    }
+    if(e.kind==="back-in-charts"){
+      if(outsideStart!==undefined){
+        if(e.elapsedMs>outsideStart)outsideCharts.push({startMs:outsideStart,endMs:e.elapsedMs});
+        outsideStart=undefined;
+        boundaries.push(e);
+      }
+      continue;
+    }
+    // Even if a producer accidentally emits chart data while outside, it
+    // cannot reopen a labelled span before the explicit return event.
+    if(outsideStart!==undefined||e.kind!=="chart" || !e.title?.trim())continue;
+    const last=boundaries.at(-1);
+    if(last?.kind==="chart" && last.title===e.title && last.bookId===e.bookId && e.elapsedMs-last.elapsedMs<=250) {
+      boundaries[boundaries.length-1]={...e,elapsedMs:last.elapsedMs};
+    } else if(last?.kind!=="chart" || last.title!==e.title || last.chartId!==e.chartId || last.bookId!==e.bookId) {
+      boundaries.push(e);
     }
   }
-  const spans: ReviewSpan[] = charts.flatMap((e,i)=>{
-    const end=charts[i+1]?.elapsedMs??duration;
+  if(outsideStart!==undefined&&duration>outsideStart)outsideCharts.push({startMs:outsideStart,endMs:duration});
+  const spans: ReviewSpan[] = boundaries.flatMap((e,i)=>{
+    if(e.kind!=="chart")return [];
+    const end=boundaries[i+1]?.elapsedMs??duration;
     return end>e.elapsedMs ? [{title:e.title!,chartId:e.chartId,bookId:e.bookId,setlist:/\bset[ -]?list$/i.test(e.title!.trim()),startMs:e.elapsedMs,endMs:end}] : [];
   });
   const songs = new Map<string,{title:string;ms:number; spans:ReviewSpan[]}>();
@@ -33,7 +51,7 @@ export function rehearsalTimeline(events: RecordedEvent[], durationMs: number) {
     s.spans.push(span);
     songs.set(key,s);
   }
-  return {spans,songs:[...songs.values()],markers:sorted.filter(e=>e.kind==="marker")};
+  return {spans,outsideCharts,songs:[...songs.values()],markers:sorted.filter(e=>e.kind==="marker")};
 }
 // Section cues are navigation evidence, never timing derived from the audio.
 export function rehearsalSectionAt(events: RecordedEvent[], span: ReviewSpan, atMs: number) {

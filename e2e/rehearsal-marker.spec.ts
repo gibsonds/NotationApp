@@ -30,6 +30,12 @@ test("mark a chart section with one tap in Perform and retrieve it from the save
   const feedback = page.getByRole("button", { name: "Send feedback" });
   await expect(launcher).toBeVisible();
   await expect(feedback).toBeVisible();
+  await page.getByRole("button",{name:"Open Sets",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Sets",exact:true})).toBeVisible();
+  await page.getByPlaceholder(/New set/).fill("Fixture Set");
+  await page.getByRole("button",{name:"Create",exact:true}).click();
+  await expect(page.getByText("Fixture Set",{exact:true}).first()).toBeVisible();
+  await page.getByLabel("Close",{exact:true}).click();
   const editButton = (await launcher.boundingBox())!;
   const feedbackButton = (await feedback.boundingBox())!;
   expect(editButton.y + editButton.height).toBeLessThanOrEqual(feedbackButton.y);
@@ -50,6 +56,10 @@ test("mark a chart section with one tap in Perform and retrieve it from the save
   const perform = page.locator(".fixed.inset-0.z-50").filter({ has: page.getByRole("button", { name: "Edit (exit perform mode)" }) });
   const marker = perform.getByRole("button", { name: "Mark this spot" });
   await expect(perform.getByText("Play this part", { exact: true })).toBeVisible();
+  await perform.getByRole("button",{name:"Open Sets",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Sets",exact:true})).toBeVisible();
+  await expect(page.getByText("Fixture Set",{exact:true}).first()).toBeVisible();
+  await page.getByLabel("Close",{exact:true}).click();
   await expect(marker).toHaveCount(0);
   await expect(launcher).toHaveAttribute("aria-expanded", "false");
   await launcher.click();
@@ -93,6 +103,14 @@ test("mark a chart section with one tap in Perform and retrieve it from the save
   await marker.click();
   await expect(perform.getByRole("status").filter({ hasText: "Spot marked" })).toBeVisible();
   await expect(perform.getByText("Play this part", { exact: true })).toBeVisible();
+  const outside=perform.getByRole("button",{name:"Using outside chart",exact:true});
+  const back=perform.getByRole("button",{name:"Back in Charts",exact:true});
+  await outside.click();
+  await expect(back).toHaveAttribute("aria-pressed","true");
+  await marker.click();
+  await expect(perform.getByRole("status").filter({ hasText: "Spot marked" })).toBeVisible();
+  await back.click();
+  await expect(outside).toHaveAttribute("aria-pressed","false");
   await perform.getByRole("button", { name: "Stop & save" }).click();
   await expect(page.getByRole("button", { name: "Export activity log" })).toBeVisible();
   await expect(perform.getByRole("button",{name:"Start another take",exact:true})).toBeVisible();
@@ -108,8 +126,11 @@ test("mark a chart section with one tap in Perform and retrieve it from the save
       rows.onerror = () => reject(rows.error);
     };
   }));
-  expect(events.map(event => event.kind)).toEqual(["marker", "stop"]);
-  const newest=events[1];
+  expect(events.map(event => event.kind)).toEqual(["marker","outside-chart","marker","back-in-charts","stop"]);
+  expect(events[2]).not.toHaveProperty("chartId");
+  expect(events[2]).not.toHaveProperty("sectionId");
+  expect(Number(events[1].elapsedMs)).toBeLessThan(Number(events[3].elapsedMs));
+  const newest=events.at(-1)!;
   expect(Number(newest.wallTime)-Number(events[0].wallTime)).toBeLessThan(3000);
   const timing=await page.evaluate(()=>new Promise<number>((resolve,reject)=>{
     const db=indexedDB.open("charts-rehearsal-v1");db.onerror=()=>reject(db.error);
@@ -129,6 +150,7 @@ test("mark a chart section with one tap in Perform and retrieve it from the save
   await panel.getByRole("button",{name:"Rehearsal report",exact:true}).click();
   const nav=page.getByRole("navigation",{name:"Full rehearsal takes"});
   await expect(nav.getByRole("button",{name:"Full Take 1"})).toHaveAttribute("aria-current","true");
+  await expect(page.getByRole("region",{name:"Outside Charts",exact:true})).toBeVisible();
   await nav.getByRole("button",{name:"Full Take 2"}).click();
   await expect(nav.getByRole("button",{name:"Full Take 2"})).toHaveAttribute("aria-current","true");
 });

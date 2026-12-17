@@ -124,7 +124,7 @@ export default function Home() {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [autosaveDialogOpen, setAutosaveDialogOpen] = useState(false);
   const [pasteLyricsOpen, setPasteLyricsOpen] = useState(false);
-  const [mySongsOpen, setMySongsOpen] = useState(false);
+  const [songLibrary, setSongLibrary] = useState<"songs"|"sets"|null>(null);
   const resumeSongBrowser = useRef<SongBrowserIntent | null | undefined>(undefined);
   const [inviteChecked, setInviteChecked] = useState(!AUTH_ENABLED);
   const [inviteToken, setInviteToken] = useState("");
@@ -873,7 +873,7 @@ export default function Home() {
       const current = getAuthSnapshot();
       if (!authError && !readPendingInvitation() && current.status === "signed-in" && songbookScopeIsCurrent() &&
         matchesSongBrowserIntent(pending, current.verifiedAccount?.sub ?? null, current.activeSongbookId)) {
-        setMySongsOpen(true);
+        setSongLibrary("songs");
       }
     }).catch(() => {
       if (cancelled) return;
@@ -1148,7 +1148,7 @@ export default function Home() {
 
   if (!inviteChecked) return <main className="min-h-dvh bg-[#f3f5fb]" aria-label="Loading Charts" aria-busy />;
   if (inviteToken) return <SongbookInviteFlow token={inviteToken} ready={inviteAuthReady}
-    signedIn={inviteAuth.status === "signed-in"} authError={inviteError} onLeave={leaveInvitation} onOpenBook={() => setMySongsOpen(true)} />;
+    signedIn={inviteAuth.status === "signed-in"} authError={inviteError} onLeave={leaveInvitation} onOpenBook={() => setSongLibrary("songs")} />;
 
   return (
     <div className="flex flex-col h-screen bg-[#f8f9fa] print-full">
@@ -1166,7 +1166,8 @@ export default function Home() {
           onResetAndPullFromCloud={handleResetAndPullFromCloud}
           onImportSongbook={handleImportSongbookClick}
           onPasteLyrics={() => setPasteLyricsOpen(true)}
-          onMySongs={() => setMySongsOpen(true)}
+          onMySongs={() => setSongLibrary("songs")}
+          onSets={() => setSongLibrary("sets")}
           onEditTrace={() => setEditTraceOpen(true)}
           onSendFeedback={() => setFeedbackOpen(true)}
           onApiKeys={() => setApiKeysOpen(true)}
@@ -1705,8 +1706,8 @@ export default function Home() {
       )}
 
       {/* My Songs modal */}
-      {mySongsOpen && (
-        <MySongsModal onClose={() => setMySongsOpen(false)} />
+      {songLibrary && (
+        <MySongsModal key={songLibrary} initialTab={songLibrary} onClose={() => setSongLibrary(null)} />
       )}
 
       {/* API Keys (BYOK) modal */}
@@ -1761,7 +1762,8 @@ export default function Home() {
           onExit={() => {setRehearsalDestination(undefined);setUIState({ performMode: false, annotationMode: false });}}
           rehearsalDestination={rehearsalDestination}
           rehearsalBookId={inviteAuth.activeSongbookId??undefined}
-          onOpenMySongs={() => setMySongsOpen(true)}
+          onOpenMySongs={() => setSongLibrary("songs")}
+          onOpenSets={() => setSongLibrary("sets")}
           onMarkRehearsalSpot={rehearsalMarker}
           rehearsalControls={rehearsalControls}
         />

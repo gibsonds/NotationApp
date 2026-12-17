@@ -21,7 +21,7 @@ type Phase="idle"|"starting"|"recording"|"paused"|"stopping";
 type EventData=Omit<RehearsalEvent,"sessionId"|"seq"|"elapsedMs"|"wallTime">;
 interface Active {
   session:RehearsalSession; recorder:MediaRecorder; stream:MediaStream;
-  origin:number; pausedAt:number|null; queue:Promise<void>; seq:number; failure:string;
+  origin:number; pausedAt:number|null; outsideChart:boolean; queue:Promise<void>; seq:number; failure:string;
   cleanup:()=>void; log:(event:EventData)=>Promise<boolean>;
 }
 const audioElapsed=(a:Active)=>Math.max(0,(a.pausedAt??performance.now())-a.origin);
@@ -60,6 +60,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   const [review,setReview]=useState<RehearsalView|null>(null);
   const [resumeReview,setResumeReview]=useState<RehearsalView|null>(null);
   const [phase,setPhase]=useState<Phase>("idle");
+  const [outsideChart,setOutsideChart]=useState(false);
   const [elapsed,setElapsed]=useState(0);
   const [currentRehearsal,setCurrentRehearsal]=useState<{owner:string;id:string}|null>(null);
   const continuingId=currentRehearsal?.owner===owner?currentRehearsal?.id:undefined;
@@ -125,7 +126,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   const mark = useCallback<RehearsalMarker>(async section => {
     const a=active.current;
     if (!a || a.recorder.state!=="recording" || a.session.owner!==currentOwner()) return false;
-    return a.log({...chartEvent(),...section,kind:"marker"});
+    return a.log(a.outsideChart?{kind:"marker"}:{...chartEvent(),...section,kind:"marker"});
   },[]);
   useEffect(()=>{
     onMarkerReady?.(phase==="recording" ? mark : null);
@@ -185,19 +186,27 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
         a.origin+=performance.now()-a.pausedAt;
         a.pausedAt=null;
         // The player might have moved to a different chart while paused.
-        void a.log(chartEvent());
+        if(!a.outsideChart)void a.log(chartEvent());
         setPhase("recording");
       }
     }catch(e){setError("Unable to pause or resume: "+errorText(e));setOpen(true);}
+  },[]);
+  const toggleOutsideChart=useCallback(()=>{
+    const a=active.current;
+    if(!a||a.recorder.state!=="recording"||currentOwner()!==a.session.owner)return;
+    a.outsideChart=!a.outsideChart;
+    setOutsideChart(a.outsideChart);
+    void a.log({kind:a.outsideChart?"outside-chart":"back-in-charts"});
+    if(!a.outsideChart)void a.log(chartEvent());
   },[]);
   const newTake=useCallback(()=>{setOpen(true);setConsent(false);},[]);
   useEffect(()=>{
     const live=phase==="recording"||phase==="paused"||phase==="stopping";
     onControlsReady?.(live||phase==="idle"&&continuingId ? {
-      phase:live?phase:"saved",togglePause,stop,newTake,
+      phase:live?phase:"saved",togglePause,stop,newTake,outsideChart,toggleOutsideChart,
     }:null);
     return()=>onControlsReady?.(null);
-  },[phase,continuingId,onControlsReady,togglePause,stop,newTake]);
+  },[phase,continuingId,onControlsReady,togglePause,stop,newTake,outsideChart,toggleOutsideChart]);
   useEffect(()=>{
     mounted.current=true;
     return ()=>{
@@ -249,7 +258,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
       setError("This browser cannot record audio. Use your own recorder for tonight.");return;
     }
     starting.current=true;
-    setPhase("starting");setError("");setNotice("");setElapsed(0);
+    setPhase("starting");setOutsideChart(false);setError("");setNotice("");setElapsed(0);
     let stream:MediaStream|undefined;
     let created:RehearsalSession|undefined;
     try {
@@ -263,18 +272,20 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
         autoBackup:false};
       await putSession(session);created=session;
       if(!mounted.current || currentOwner()!==account) throw new Error("Account changed; recording cancelled.");
-      const a:Active={session,recorder,stream,origin:performance.now(),pausedAt:null,queue:Promise.resolve(),seq:0,failure:"",
+      const a:Active={session,recorder,stream,origin:performance.now(),pausedAt:null,outsideChart:false,queue:Promise.resolve(),seq:0,failure:"",
         cleanup:()=>{},log:async()=>false};
       active.current=a;
       let peaks:ReturnType<typeof watchRehearsalPeaks>;
       let logFailed=false, lastScroll=-Infinity;
       const fail=(message:string)=>{a.failure=message;if(mounted.current)setError(message);stop();};
       a.log=(event)=>{
-        // A tap explicitly asks to save a marker, even when passive activity is off.
-        if ((!logActivity && event.kind!=="stop" && event.kind!=="marker") || (a.pausedAt!==null&&event.kind!=="stop")) return Promise.resolve(false);
+        // Tapped cues are intentional even when passive chart activity is off.
+        const explicit=event.kind==="marker"||event.kind==="outside-chart"||event.kind==="back-in-charts";
+        if ((!logActivity&&!explicit&&event.kind!=="stop")||(a.pausedAt!==null&&event.kind!=="stop")||
+            (a.outsideChart&&(event.kind==="chart"||event.kind==="scroll")))return Promise.resolve(false);
         const row:RehearsalEvent={...event,sessionId:session.id,seq:a.seq++,elapsedMs:Math.round(audioElapsed(a)),wallTime:Date.now()};
         const saved=a.queue.then(async()=>{
-          if (logFailed && event.kind!=="marker") return false;
+          if(logFailed&&!explicit)return false;
           await appendEvent(row);
           return true;
         }).catch(e=>{
@@ -456,7 +467,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
               onClick={()=>void start(continuingId)}>Start another take in this rehearsal</button>}
             <button className={control+(continuingId?" border":" bg-red-600 text-white")+" w-full disabled:opacity-50"} disabled={!consent||combinedBusy} onClick={()=>void start()}>● {continuingId?"Start a new rehearsal":"Start rehearsal"}</button>
           </>}
-          {activeNow&&<div className="flex flex-wrap gap-2"><button className={control+" bg-gray-100"} disabled={phase==="stopping"} onClick={togglePause}>{phase==="paused"?"Resume":"Pause"}</button><button className={control+" bg-red-600 text-white"} disabled={phase==="stopping"} onClick={stop}>Stop &amp; save</button><button className={control+" bg-gray-100"} disabled={phase!=="recording"} onClick={()=>void mark().then(saved=>{if(saved)setNotice("Spot marked.");})}>Mark this spot</button></div>}
+          {activeNow&&<div className="flex flex-wrap gap-2"><button className={control+" bg-gray-100"} disabled={phase==="stopping"} onClick={togglePause}>{phase==="paused"?"Resume":"Pause"}</button><button className={control+" bg-red-600 text-white"} disabled={phase==="stopping"} onClick={stop}>Stop &amp; save</button><button className={control+" bg-gray-100"} disabled={phase!=="recording"} onClick={()=>void mark().then(saved=>{if(saved)setNotice("Spot marked.");})}>Mark this spot</button><button className={control+" bg-gray-100"} disabled={phase!=="recording"} aria-pressed={outsideChart} onClick={toggleOutsideChart}>{outsideChart?"Back in Charts":"Using outside chart"}</button></div>}
           {combinedBusy&&<p role="status" className="text-sm">Opening private rehearsal report…</p>}
           {recentCombined&&owner&&phase==="idle"&&<button className={control+" border border-gray-200 text-blue-700"} disabled={combinedBusy} onClick={()=>void openCombined(owner,recentCombined)}>Open combined rehearsal report</button>}
           {error&&<p role="alert" className="text-sm text-red-700">{error}</p>}
