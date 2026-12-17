@@ -15,7 +15,8 @@ import { AuthError, requireUser, type AuthedUser } from "./auth";
 import { createMultiInvite, previewMultiInvite, acceptMultiInvite, claimInviteDelivery, markInviteSent } from './multi-invites';
 import { emailInvitesEnabled, mailConfig, sendInvitation } from './invitation-mail';
 import { normalizeMailbox } from './verified-mailbox';
-import { readCombinedReview, readTakeAudio, rehearsalBackup } from "./rehearsal-backup";
+import { readCombinedReview, readTakeAudio, readTakeEvents, rehearsalBackup } from "./rehearsal-backup";
+import { listRehearsalReceipts,saveRehearsalReceipt } from "./rehearsal-receipts";
 import { exchangeCode } from "./oauth-broker";
 import { ImportClaimedError, importDevice } from "./import";
 import {
@@ -152,6 +153,21 @@ export const handler = async (
 
       case "POST /rehearsals/{id}/backup": {
         const b=parseBody(event);
+        if(p.id==="catalog"){
+          if(b.catalog!==true||Object.keys(b).some(key=>key!=="catalog"&&key!=="cursor")||
+             (b.cursor!==undefined&&typeof b.cursor!=="string"))
+            throw new RequestError(400,"Unexpected rehearsal catalog field.");
+          await limitOperation(user.sub,"rehearsal-catalog",60,3600);
+          return json(200,await listRehearsalReceipts(user.sub,b.cursor as string|undefined));
+        }
+        if("reportReceipt" in b){
+          await limitOperation(user.sub,"rehearsal-receipts",40,86400);
+          return json(200,await saveRehearsalReceipt(user.sub,need(p.id),b));
+        }
+        if("takeEvents" in b){
+          await limitOperation(user.sub,"rehearsal-review",60,3600);
+          return json(200,await readTakeEvents(user.sub,need(p.id),b));
+        }
         if ("takeAudio" in b) {
           await limitOperation(user.sub, "rehearsal-review", 60, 3600);
           return json(200, await readTakeAudio(user.sub, need(p.id), b));

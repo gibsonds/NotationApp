@@ -6,8 +6,9 @@ import RehearsalHistory from "@/components/RehearsalHistory";
 import {requestRehearsalChartJump} from "@/lib/rehearsal-chart-jump";
 import {confirmedPlays,confirmedSongs,estimatePulse,MAX_TEMPO_SECONDS,rehearsalSectionAt,rehearsalTimeline,reviewTime,type ConfirmedPlay,type ReviewNote} from "@/lib/rehearsal-review";
 
+import type {RehearsalPeaks} from "@/lib/rehearsal-peaks";
 import type {CombinedReview} from "@/lib/rehearsal-combined";
-import {loadCombinedAudio,loadTakeAudio} from "@/lib/rehearsal-cloud";
+import {loadCombinedAudio,loadTakeAudio,loadSyncedRehearsalLog} from "@/lib/rehearsal-cloud";
 
 const action="min-h-11 rounded-md px-2 text-sm font-medium text-blue-700 focus-visible:ring-2 focus-visible:ring-blue-500";
 const categories: ReviewNote["category"][]=["Change","Work on","App feedback","Spoken comment"];
@@ -33,6 +34,7 @@ export default function RehearsalReview({session,initialMs,combined,takeNavigati
   },[]);
   const [src,setSrc]=useState(""), [events,setEvents]=useState<RehearsalEvent[]>([]);
   const [problem,setProblem]=useState(""), [duration,setDuration]=useState(0);
+  const [syncedPeaks,setSyncedPeaks]=useState<RehearsalPeaks>();
   const [loadedAudio,setLoadedAudio]=useState<Blob|null>(null);
   const [busy,setBusy]=useState(false), [pulse,setPulse]=useState<Record<number,string>>({});
   const [notes,setNotes]=useState<ReviewNote[]>([]), [draft,setDraft]=useState("");
@@ -97,15 +99,20 @@ export default function RehearsalReview({session,initialMs,combined,takeNavigati
     } catch { setPlayed({key:playedKey,rows:[]}); }
     });
     if(combined)return()=>{active=false;loadId.current++;};
-    void readEventLog(session.owner,session.id).then(b=>b.text()).then(json=>{
+    const logAbort=new AbortController();
+    if(session.syncedEventsBytes){
+      void loadSyncedRehearsalLog(session,AbortSignal.any([logAbort.signal,AbortSignal.timeout(25000)]))
+        .then(log=>{if(active){setEvents(log.events);setSyncedPeaks(log.waveformPeaks);}})
+        .catch(()=>{if(active)setProblem("The private activity log couldn’t be loaded. Audio is still available.");});
+    }else void readEventLog(session.owner,session.id).then(b=>b.text()).then(json=>{
       if(active&&loadId.current===generation){const log=JSON.parse(json);setEvents(Array.isArray(log.events)?log.events:[]);}
     }).catch(()=>{if(active)setProblem("The chart activity log couldn’t be read.");});
     if(!session.localAudioRemoved)void readAudio(session.owner,session.id).then(b=>{
       if(!active||loadId.current!==generation)return;
       url=URL.createObjectURL(b);setSrc(url);setLoadedAudio(b);
     }).catch(()=>{if(active)setProblem("No playable audio is available on this device.");});
-    return()=>{active=false;loadId.current++;if(url)URL.revokeObjectURL(url);};
-  },[session.owner,session.id,session.localAudioRemoved,noteKey,playedKey,combined]);
+    return()=>{active=false;logAbort.abort();loadId.current++;if(url)URL.revokeObjectURL(url);};
+  },[session, noteKey,playedKey,combined]);
   const activity=combined?.events??events;
   const stop=activity.filter(e=>e.kind==="stop").at(-1)?.elapsedMs;
   const total=duration>0?duration*1000:combined?.durationMs??stop??Math.max(0,(session.endedAt??session.startedAt)-session.startedAt);
@@ -218,7 +225,7 @@ export default function RehearsalReview({session,initialMs,combined,takeNavigati
             {personalPlays.includes(span)&&<button className={action+" text-slate-600"} onClick={()=>forgetPlayed(span)}>Remove playing mark</button>}
           </div>)}
           {selectedSpan&&selectedSpan.title.trim().toLocaleLowerCase()===song.title.toLocaleLowerCase()&&
-            <RehearsalWaveform audio={loadedAudio} duration={total/1000} time={time} onSeek={seek} recordedPeaks={session.waveformPeaks} disabled={!src}
+            <RehearsalWaveform audio={loadedAudio} duration={total/1000} time={time} onSeek={seek} recordedPeaks={session.waveformPeaks??syncedPeaks} disabled={!src}
               range={{start:selectedSpan.startMs/1000,end:selectedSpan.endMs/1000,label:song.title}}/>}
         </div>)}
         <h3 className="border-t border-slate-100 pt-2 font-medium">Spoken comments</h3>
@@ -255,7 +262,7 @@ export default function RehearsalReview({session,initialMs,combined,takeNavigati
             finally{setRemoving(false);}
           }}>Remove audio from this device</button>}
         </>}
-        <RehearsalWaveform audio={loadedAudio} duration={total/1000} time={time} onSeek={seek} recordedPeaks={session.waveformPeaks} disabled={!src}/>
+        <RehearsalWaveform audio={loadedAudio} duration={total/1000} time={time} onSeek={seek} recordedPeaks={session.waveformPeaks??syncedPeaks} disabled={!src}/>
         {src&&<audio aria-label="Rehearsal audio" ref={audio} controls preload="metadata" src={src} className="w-full"
           onLoadedMetadata={e=>updateDuration(e.currentTarget)} onDurationChange={e=>updateDuration(e.currentTarget)}
           onSeeked={e=>setTime(e.currentTarget.currentTime)}

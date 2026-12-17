@@ -10,7 +10,7 @@ import { appendChunk, appendEvent, chooseRecordingMime, discardBackedUpAudio, el
 import {readPerformRehearsalSection} from "@/lib/rehearsal-chart-jump";
 import {watchRehearsalPeaks} from "@/lib/rehearsal-peaks";
 import RehearsalReview from "@/components/RehearsalReview";
-import { backupRehearsal, loadCombinedReview, REHEARSAL_CLOUD_ENABLED } from "@/lib/rehearsal-cloud";
+import { backupRehearsal, listSyncedRehearsals, loadCombinedReview, REHEARSAL_CLOUD_ENABLED } from "@/lib/rehearsal-cloud";
 
 import {combinedReviewId,pendingCombinedReview,type CombinedReview} from "@/lib/rehearsal-combined";
 type RehearsalView={session:RehearsalSession;atMs:number;combined?:CombinedReview};
@@ -64,6 +64,17 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
   const [sessions,setSessions]=useState<RehearsalSession[]>([]);
+  const [catalog,setCatalog]=useState<{owner:string;rows:RehearsalSession[]}|null>(null);
+  const [catalogVersion,setCatalogVersion]=useState(0);
+  const [catalogStatus,setCatalogStatus]=useState<{owner:string;error:boolean}|null>(null);
+  useEffect(()=>{
+    if(!owner||!open||!REHEARSAL_CLOUD_ENABLED)return;
+    const request=new AbortController();
+    void listSyncedRehearsals(owner,AbortSignal.any([request.signal,AbortSignal.timeout(25000)]))
+      .then(rows=>{if(!request.signal.aborted&&currentOwner()===owner){setCatalog({owner,rows});setCatalogStatus({owner,error:false});}})
+      .catch(()=>{if(!request.signal.aborted&&currentOwner()===owner)setCatalogStatus({owner,error:true});});
+    return ()=>request.abort();
+  },[owner,open,catalogVersion]);
   const [uploading,setUploading]=useState<string|null>(null);
   const [logActivity,setLogActivity]=useState(true);
   const [keepAwake,setKeepAwake]=useState(true);
@@ -135,11 +146,11 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
     try {
       const rows=await listRehearsals(account);
       for(const s of rows) {
-        if(s.owner!==account || s.id!==manualId || s.cloud==="saved" || s.state==="recording" || !s.bytes) continue;
+        if(s.owner!==account || s.id!==manualId || s.reportSynced || s.state==="recording" || !s.bytes) continue;
         if(currentOwner()!==account || active.current || starting.current) break;
         if(mounted.current) setUploading(s.id);
         await backupRehearsal(s, "manual");
-        if(mounted.current && currentOwner()===account) setNotice("Recording backed up to private S3.");
+        if(mounted.current && currentOwner()===account) {setNotice("Private rehearsal report saved to your Charts account.");setCatalogVersion(v=>v+1);}
       }
     } catch(e) {if(mounted.current) setError(errorText(e));}
     finally {
@@ -375,7 +386,10 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
     }catch(e){setError(errorText(e));}
   };
   const activeNow=phase==="recording"||phase==="paused"||phase==="stopping";
-  const rows=owner?sessions.filter(s=>s.owner===owner):[];
+  const localRows=owner?sessions.filter(s=>s.owner===owner):[];
+  const syncedRows=owner&&catalog?.owner===owner?catalog.rows:[];
+  const localIds=new Set(localRows.map(s=>s.id));
+  const rows=[...localRows,...syncedRows.filter(s=>!localIds.has(s.id))].sort((a,b)=>b.startedAt-a.startedAt);
   const groups = new Map<string,RehearsalSession[]>();
   for (const row of rows) {
     const key = row.rehearsalId ?? row.id;
@@ -395,7 +409,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   const showReview=review&&review.session.owner===owner&&phase==="idle";
   return (<>
     {showReview&&<RehearsalReview key={review.session.id+":"+review.atMs} session={review.session} initialMs={review.atMs} combined={review.combined}
-      onRemoveLocal={async()=>{
+      onRemoveLocal={review.session.syncedEventsBytes?undefined:async()=>{
         const s=review.session;
         if(currentOwner()!==s.owner||active.current||starting.current)throw new Error("This recording is no longer available.");
         await discardBackedUpAudio(s.owner,s.id);
@@ -437,7 +451,8 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
           {recentCombined&&owner&&phase==="idle"&&<button className={control+" border border-gray-200 text-blue-700"} disabled={combinedBusy} onClick={()=>void openCombined(owner,recentCombined)}>Open combined rehearsal report</button>}
           {error&&<p role="alert" className="text-sm text-red-700">{error}</p>}
           {notice&&<p role="status" className="text-sm text-gray-600">{notice}</p>}
-          <h3 className="border-t border-gray-200 pt-2 text-sm font-medium">Rehearsals on this device</h3>
+          <h3 className="border-t border-gray-200 pt-2 text-sm font-medium">Rehearsal reports and recordings</h3>
+          {REHEARSAL_CLOUD_ENABLED&&catalogStatus?.owner===owner&&catalogStatus?.error&&<p className="text-xs text-amber-800">Synced reports unavailable. Recordings on this device are still shown.</p>}
           {REHEARSAL_CLOUD_ENABLED&&rows.some(s=>s.cloud!=="saved"&&s.bytes>0)&&<p className="text-xs text-gray-600">Back up manually on Wi-Fi to avoid using cellular data.</p>}
           {!rows.length&&<p className="text-xs text-gray-500">Your recordings will appear here. Export originals to Files for a durable backup.</p>}
           {[...groups].map(([key,takes])=>{
@@ -451,13 +466,13 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
                 document.querySelector("#rehearsal-recorder-panel")?.scrollTo(0,0);
               }}>Continue this rehearsal</button>}
               {takes.map((s,i)=><div key={s.id} className="border-t py-1">
-                <div className="text-xs text-gray-600">Take {i+1} · {(s.bytes/1e6).toFixed(1)} MB · {s.state==="recording"?"Unfinished":s.localAudioRemoved?"Device audio removed":"Saved on this device"}{uploading===s.id?" · Uploading…":s.cloud==="saved"?" · Backed up to S3":" · Not backed up"}</div>
+                <div className="text-xs text-gray-600">Take {i+1} · {(s.bytes/1e6).toFixed(1)} MB · {s.state==="recording"?"Unfinished":s.syncedEventsBytes?"Synced report":s.localAudioRemoved?"Device audio removed":"Saved on this device"}{uploading===s.id?" · Uploading…":s.reportSynced?" · Private report ready":s.cloud==="saved"?" · Backed up to S3":" · Not backed up"}</div>
                 {s.error&&<div className="text-xs text-amber-700">{s.error}</div>}
                 {s.state==="recording"&&s.id!==active.current?.session.id&&<button className={control+" text-amber-700"} onClick={()=>void recover(s)}>Recover</button>}
                 {s.state!=="recording"&&s.bytes>0&&<div className="flex flex-wrap">
                   {!s.localAudioRemoved&&<button className={control+" text-blue-700"} onClick={()=>void exportFile(s,false)}>Export audio</button>}
-                  <button className={control+" text-blue-700"} onClick={()=>void exportFile(s,true)}>Export activity log</button>
-                  {REHEARSAL_CLOUD_ENABLED&&s.cloud!=="saved"&&<button className={control+" text-blue-700 disabled:opacity-40"} title="Use Wi-Fi to avoid cellular data" disabled={!!uploading||phase!=="idle"} onClick={()=>void syncPending(s.owner,s.id)}>Back up now</button>}
+                  {!s.syncedEventsBytes&&<button className={control+" text-blue-700"} onClick={()=>void exportFile(s,true)}>Export activity log</button>}
+                  {REHEARSAL_CLOUD_ENABLED&&!s.reportSynced&&<button className={control+" text-blue-700 disabled:opacity-40"} title="Use Wi-Fi to avoid cellular data" disabled={!!uploading||phase!=="idle"} onClick={()=>void syncPending(s.owner,s.id)}>{s.cloud==="saved"?"Sync report (no re-upload)":"Back up now"}</button>}
                 </div>}
               </div>)}
             </div>;
