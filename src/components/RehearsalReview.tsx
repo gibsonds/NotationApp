@@ -17,7 +17,7 @@ interface ReviewProps {
   initialMs:number;
   combined?:CombinedReview;
   takeNavigation?:ReactNode;
-  sharing?:ReactNode;
+  sharing?:(durationMs:number,peaks:RehearsalPeaks|undefined)=>ReactNode;
   onRemoveLocal?:()=>Promise<void>;
   close:()=>void;
   onOpen:(session:RehearsalSession,atMs:number)=>void;
@@ -215,7 +215,7 @@ export default function RehearsalReview({session,initialMs,combined,takeNavigati
     </header>
     <main className="mx-auto max-w-6xl space-y-5 px-4 py-5 sm:px-8">
       {takeNavigation}
-      {sharing}
+      {sharing?.(duration*1000,session.waveformPeaks??syncedPeaks)}
       <section aria-label="Songs played and spoken comments" className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
         <h2 className="font-semibold">Songs played</h2>
         {!playedSongs.length&&<p className="text-sm text-slate-600">No playing confirmed yet for this audio. While listening, mark the start and end of a song below. Open charts are listed separately.</p>}
