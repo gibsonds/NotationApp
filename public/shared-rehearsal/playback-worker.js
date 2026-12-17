@@ -12,8 +12,13 @@ function validApi(s){
   return a.href;
 }
 self.addEventListener("message",event=>{
+  // A settings message establishes access to a private audio capability.
+  // Validate the browser-provided origin before consulting its payload.
+  if(event.origin!==self.location.origin)return;
+  if(!event.source?.id||!event.source.url)return;
+  const sender=new URL(event.source.url);
+  if(sender.origin!==scope.origin||sender.pathname!==scope.pathname)return;
   const d=event.data;
-  if(!event.source?.id||new URL(event.source.url).pathname!==scope.pathname)return;
   if(d?.type==="close"){current.delete(event.source.id);return;}
   if(d?.type!=="open"||!event.ports[0])return;
   try{
