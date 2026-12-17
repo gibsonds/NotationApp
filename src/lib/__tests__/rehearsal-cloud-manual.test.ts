@@ -7,7 +7,7 @@ vi.mock("@/lib/rehearsal-recording",()=>({
   readAudio:async()=>new Blob(["fake audio"],{type:"audio/webm"}),
   readEventLog:async()=>new Blob(["[]"],{type:"application/json"}),putSession:mocks.put,
 }));
-const take={id:"ef94b924-76fb-4ce9-acdb-1a2edd34cb99",owner:"account:owner",state:"complete",bytes:10,autoBackup:false} as RehearsalSession;
+const take={id:"ef94b924-76fb-4ce9-acdb-1a2edd34cb99",owner:"account:owner",state:"complete",bytes:10,startedAt:1,endedAt:2,mimeType:"audio/webm",autoBackup:false} as RehearsalSession;
 const fetcher=vi.fn();
 beforeEach(()=>{
   vi.resetModules();vi.stubEnv("NEXT_PUBLIC_API_BASE","/auth-api");vi.stubGlobal("fetch",fetcher);
@@ -19,9 +19,13 @@ it("leaves a local-only take alone until expressly backed up without enabling au
   const {backupRehearsal}=await import("../rehearsal-cloud");
   await backupRehearsal(take);
   expect(fetcher).not.toHaveBeenCalled();
+  fetcher.mockResolvedValueOnce(new Response(JSON.stringify({saved:true})))
+    .mockResolvedValueOnce(new Response(JSON.stringify({saved:true})))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ready:true})));
   await backupRehearsal(take,"manual");
-  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(fetcher).toHaveBeenCalledTimes(3);
   expect(mocks.put).toHaveBeenCalledWith({...take,cloud:"saved"});
+  expect(mocks.put).toHaveBeenLastCalledWith({...take,cloud:"saved",reportSynced:true});
 });
 it("does not request a backup for an unfinished or different account's take",async()=>{
   const {backupRehearsal}=await import("../rehearsal-cloud");
@@ -50,5 +54,39 @@ it("rejects mismatched cloud audio without touching the local take",async()=>{
   fetcher.mockResolvedValueOnce(new Response(JSON.stringify({audioUrl:grantUrl})))
     .mockResolvedValueOnce(new Response("0123456789",{headers:{"content-length":"10","content-type":"audio/mpeg"}}));
   await expect(loadTakeAudio(audioTake,new AbortController().signal)).rejects.toThrow("did not match");
+  expect(mocks.put).not.toHaveBeenCalled();
+});
+
+it("registers already backed-up legacy audio without reuploading anything",async()=>{
+  const {backupRehearsal}=await import("../rehearsal-cloud");
+  fetcher.mockResolvedValueOnce(new Response(JSON.stringify({ready:true})));
+  await backupRehearsal(audioTake,"manual");
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({
+    reportReceipt:true,bytes:10,mimeType:"audio/webm",startedAt:1,endedAt:2,
+  });
+  expect(mocks.put).toHaveBeenLastCalledWith({...audioTake,reportSynced:true});
+});
+it("keeps the S3 backup state when receipt registration is unavailable",async()=>{
+  const {backupRehearsal}=await import("../rehearsal-cloud");
+  fetcher.mockResolvedValueOnce(new Response(JSON.stringify({saved:true})))
+    .mockResolvedValueOnce(new Response(JSON.stringify({saved:true})))
+    .mockResolvedValueOnce(new Response(null,{status:503}));
+  await expect(backupRehearsal(take,"manual")).rejects.toThrow("report sync is unavailable");
+  expect(mocks.put).toHaveBeenCalledExactlyOnceWith({...take,cloud:"saved"});
+});
+it("reopens an owner-only catalog take and validates its private activity",async()=>{
+  const {listSyncedRehearsals,loadSyncedRehearsalLog}=await import("../rehearsal-cloud");
+  const signal=new AbortController().signal;
+  const data=JSON.stringify({format:"charts-rehearsal-v1",session:{id:take.id,waveformPeaks:{bucketMs:1000,peaks:[null,1]}},events:[
+    {sessionId:take.id,seq:0,elapsedMs:1,wallTime:2,kind:"chart",title:"Set one"},
+  ]});
+  const eventsUrl=grantUrl.replace(/recording.webm/,"activity.json");
+  fetcher.mockResolvedValueOnce(new Response(JSON.stringify({reports:[{id:take.id,startedAt:1,endedAt:2,bytes:10,mimeType:"audio/webm",eventsBytes:data.length}]})))
+    .mockResolvedValueOnce(new Response(JSON.stringify({eventsUrl})))
+    .mockResolvedValueOnce(new Response(data,{headers:{"content-length":String(data.length),"content-type":"application/json"}}));
+  const [remote]=await listSyncedRehearsals(take.owner,signal);
+  expect(remote).toMatchObject({id:take.id,owner:take.owner,localAudioRemoved:true,reportSynced:true});
+  expect((await loadSyncedRehearsalLog(remote,signal))).toMatchObject({events:[{title:"Set one"}],waveformPeaks:{bucketMs:1000,peaks:[null,1]}});
   expect(mocks.put).not.toHaveBeenCalled();
 });

@@ -77,18 +77,38 @@ export async function readCombinedReview(sub:string,id:string,body:Record<string
   return {manifest,audioUrl:"https://"+hostname+mediaPath+"?"+buildQueryString(grant.query??{})};
 }
 
-export async function readTakeAudio(sub:string,id:string,body:Record<string,unknown>) {
-  const {takeAudio,...fields}=body;
-  if(takeAudio!==true||Object.keys(fields).some(key=>key!=="bytes"&&key!=="mimeType"))
-    throw new RequestError(400,"Unexpected take audio field.");
-  const spec=validateBackup(id,{...fields,kind:"audio",verifyOnly:true});
-  await rehearsalBackup(sub,id,{...fields,kind:"audio",verifyOnly:true});
+async function backupReadUrl(sub:string,id:string,spec:BackupSpec){
+  await rehearsalBackup(sub,id,{kind:spec.kind,bytes:spec.bytes,mimeType:spec.mimeType,verifyOnly:true});
   const {hostname,signer}=rehearsalOrigin();
   const path="/"+recordingObjectKey(sub,id,spec);
   const grant=await signer.presign(new HttpRequest({method:"GET",protocol:"https:",hostname,path,
     query:{"response-cache-control":"private, no-store"},
     headers:{host:hostname,"x-amz-content-sha256":"UNSIGNED-PAYLOAD"}}),{expiresIn:600});
-  return {audioUrl:"https://"+hostname+path+"?"+buildQueryString(grant.query??{})};
+  return "https://"+hostname+path+"?"+buildQueryString(grant.query??{});
+}
+export async function readTakeAudio(sub:string,id:string,body:Record<string,unknown>) {
+  const {takeAudio,...fields}=body;
+  if(takeAudio!==true||Object.keys(fields).some(key=>key!=="bytes"&&key!=="mimeType"))
+    throw new RequestError(400,"Unexpected take audio field.");
+  const spec=validateBackup(id,{...fields,kind:"audio",verifyOnly:true});
+  return {audioUrl:await backupReadUrl(sub,id,spec)};
+}
+export async function readTakeEvents(sub:string,id:string,body:Record<string,unknown>) {
+  if(body.takeEvents!==true||Object.keys(body).some(key=>key!=="takeEvents"&&key!=="bytes"))
+    throw new RequestError(400,"Unexpected take activity field.");
+  const spec=validateBackup(id,{kind:"events",mimeType:"application/json",bytes:body.bytes,verifyOnly:true});
+  return {eventsUrl:await backupReadUrl(sub,id,spec)};
+}
+
+export async function verifiedActivitySize(sub:string,id:string):Promise<number> {
+  const spec=validateBackup(id,{kind:"events",mimeType:"application/json",bytes:1});
+  const {hostname,signer}=rehearsalOrigin(),path="/"+recordingObjectKey(sub,id,spec);
+  const head=await signer.sign(new HttpRequest({method:"HEAD",protocol:"https:",hostname,path,headers:{host:hostname}}));
+  const result=await fetch("https://"+hostname+path,{method:"HEAD",headers:head.headers,redirect:"error",signal:AbortSignal.timeout(10000)});
+  const n=Number(result.headers.get("content-length"));
+  if(!result.ok||!Number.isSafeInteger(n)||n<=0||n>MAX_LOG_BYTES||result.headers.get("content-type")!=="application/json")
+    throw new RequestError(409,"The private activity backup has not been verified.");
+  return n;
 }
 
 export async function rehearsalBackup(sub:string,id:string,body:Record<string,unknown>) {

@@ -1,7 +1,9 @@
 "use client";
 import { AUTH_ENABLED, COOKIE_SESSIONS, browserRequestHeaders, getAccessToken, getSnapshot } from "@/lib/auth";
-import { MAX_REHEARSAL_BYTES, readAudio, readEventLog, putSession, type RehearsalSession } from "@/lib/rehearsal-recording";
+import { MAX_REHEARSAL_BYTES, readAudio, readEventLog, putSession, type RehearsalEvent, type RehearsalSession } from "@/lib/rehearsal-recording";
 
+import {z} from "zod";
+import type {RehearsalPeaks} from "./rehearsal-peaks";
 import {combinedReviewId,combinedReviewSchema,privateReviewAudioUrl} from "./rehearsal-combined";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "";
@@ -44,13 +46,95 @@ async function upload(session:RehearsalSession,kind:"audio"|"events",blob:Blob) 
   const checked=await grant(session,kind,blob,true);
   if (!checked.saved) throw new Error("Cloud backup could not be verified. Local audio is retained.");
 }
+async function reportRequest(owner:string,id:string,body:unknown,signal:AbortSignal){
+  assertOwner(owner);
+  const token=await getAccessToken();
+  assertOwner(owner);
+  if(!token)throw new Error("Sign in to open your private rehearsal reports.");
+  const response=await fetch(API_BASE+"/rehearsals/"+encodeURIComponent(id)+"/backup",{
+    method:"POST",cache:"no-store",signal,
+    headers:{"content-type":"application/json",...(COOKIE_SESSIONS?browserRequestHeaders():{authorization:"Bearer "+token})},
+    body:JSON.stringify(body),
+  });
+  assertOwner(owner);
+  if(!response.ok)throw new Error("Private rehearsal report sync is unavailable. Your recording is unchanged.");
+  return response.json();
+}
 export async function backupRehearsal(session:RehearsalSession, mode: "auto" | "manual" = "auto"):Promise<void> {
-  if(!REHEARSAL_CLOUD_ENABLED || (mode==="auto" && !session.autoBackup) || session.state==="recording" || session.cloud==="saved" || !session.bytes) return;
+  if(!REHEARSAL_CLOUD_ENABLED || (mode==="auto" && !session.autoBackup) || session.state==="recording" || session.reportSynced || !session.bytes) return;
   assertOwner(session.owner);
-  await upload(session,"audio",await readAudio(session.owner,session.id));
-  await upload(session,"events",await readEventLog(session.owner,session.id));
+  if(session.cloud!=="saved"){
+    const events=await readEventLog(session.owner,session.id);
+    await upload(session,"audio",await readAudio(session.owner,session.id));
+    await upload(session,"events",events);
+    assertOwner(session.owner);
+    await putSession({...session,cloud:"saved"});
+  }
+  // Read-only verification will never upload again for a previously backed-up take.
+  // Older event logs omit newer local fields; their byte count can differ after local edits.
+  // The backend verifies its immutable activity object by MIME and bounded size.
+  const r=await reportRequest(session.owner,combinedReviewId.parse(session.id),{
+    reportReceipt:true,bytes:session.bytes,mimeType:session.mimeType,
+    startedAt:session.startedAt,endedAt:session.endedAt??session.startedAt,rehearsalId:session.rehearsalId,
+  },AbortSignal.timeout(25000));
+  if(r?.ready!==true)throw new Error("Audio is backed up, but the private report was not registered.");
   assertOwner(session.owner);
-  await putSession({...session,cloud:"saved"});
+  await putSession({...session,cloud:"saved",reportSynced:true});
+}
+const receipt=z.object({
+  id:combinedReviewId,rehearsalId:combinedReviewId.optional(),
+  startedAt:z.number().int().positive(),endedAt:z.number().int().positive(),
+  bytes:z.number().int().positive().max(MAX_REHEARSAL_BYTES),
+  eventsBytes:z.number().int().positive().max(8*1024*1024),
+  mimeType:z.enum(["audio/mp4","audio/webm","audio/ogg","audio/wav","audio/mpeg","audio/aac","audio/x-m4a"]),
+});
+const catalog=z.object({reports:z.array(receipt).max(100),cursor:combinedReviewId.optional()});
+export async function listSyncedRehearsals(owner:string,signal:AbortSignal):Promise<RehearsalSession[]> {
+  if(!REHEARSAL_CLOUD_ENABLED)return [];
+  const result:RehearsalSession[]=[];
+  let cursor:string|undefined;
+  do{
+    const page=catalog.parse(await reportRequest(owner,"catalog",{catalog:true,cursor},signal));
+    for(const {eventsBytes,...take} of page.reports)result.push({...take,owner,cloud:"saved",reportSynced:true,
+      localAudioRemoved:true,syncedEventsBytes:eventsBytes,state:"complete",autoBackup:false,bitrate:0,chunks:0});
+    cursor=page.cursor;
+  }while(cursor&&!signal.aborted);
+  assertOwner(owner);
+  return result.sort((a,b)=>b.startedAt-a.startedAt);
+}
+const optionalText=z.string().max(240).optional();
+const timelineEvent=z.object({
+  sessionId:combinedReviewId,seq:z.number().int().nonnegative(),elapsedMs:z.number().int().min(0).max(86_400_000),
+  wallTime:z.number().int().positive(),kind:z.enum(["chart","scroll","visibility","marker","stop"]),
+  chartId:optionalText,title:optionalText,bookId:optionalText,sectionId:optionalText,sectionLabel:optionalText,
+  position:z.number().optional(),hidden:z.boolean().optional(),
+});
+const waveform=z.object({bucketMs:z.number().int().min(1000).max(86000),peaks:z.array(z.number().min(0).max(1).nullable()).max(3600)});
+const archive=z.object({format:z.literal("charts-rehearsal-v1"),session:z.object({id:combinedReviewId,waveformPeaks:z.unknown().optional()}),events:z.array(timelineEvent).max(40000)});
+export async function loadSyncedRehearsalLog(session:RehearsalSession,signal:AbortSignal):Promise<{events:RehearsalEvent[];waveformPeaks?:RehearsalPeaks}> {
+  const id=combinedReviewId.parse(session.id).toLowerCase(), bytes=session.syncedEventsBytes;
+  if(!bytes||!Number.isSafeInteger(bytes)||bytes<1||bytes>8*1024*1024)throw new Error("Unexpected private rehearsal activity size.");
+  const data=await reportRequest(session.owner,id,{takeEvents:true,bytes},signal);
+  const u=new URL(data.eventsUrl);
+  if(u.protocol!=="https:"||u.username||u.password||u.port||u.hash||
+     !/^notation-charts-rehearsals-[a-z0-9-]+\.s3\.[a-z0-9-]+\.amazonaws\.com$/.test(u.hostname)||
+     !new RegExp("^/accounts/[a-f0-9]{64}/rehearsals/"+id+"/activity\\.json$").test(u.pathname))
+      throw new Error("Unexpected rehearsal activity location.");
+  const response=await fetch(u,{credentials:"omit",redirect:"error",cache:"no-store",referrerPolicy:"no-referrer",signal});
+  assertOwner(session.owner);
+  if(!response.ok||Number(response.headers.get("content-length"))!==bytes||
+     response.headers.get("content-type")!=="application/json"){
+    await response.body?.cancel();
+    throw new Error("The rehearsal activity did not match its receipt.");
+  }
+  const blob=await response.blob();
+  assertOwner(session.owner);
+  if(blob.size!==bytes)throw new Error("The rehearsal activity did not match its receipt.");
+  const log=archive.parse(JSON.parse(await blob.text()));
+  assertOwner(session.owner);
+  if(log.session.id.toLowerCase()!==id)throw new Error("The rehearsal activity did not match its take.");
+  const peaks=waveform.safeParse(log.session.waveformPeaks);
+  return {events:log.events.filter(e=>e.sessionId.toLowerCase()===id),...(peaks.success?{waveformPeaks:peaks.data}:{})};
 }
 
 export async function loadCombinedReview(owner:string,id:string,signal:AbortSignal) {

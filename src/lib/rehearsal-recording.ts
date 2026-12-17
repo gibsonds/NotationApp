@@ -7,6 +7,9 @@ export interface RehearsalSession {
   id: string;
   owner: string;
   rehearsalId?: string;
+  reportSynced?: boolean;
+  /** Present only on a take loaded from the owner catalog. */
+  syncedEventsBytes?: number;
   localAudioRemoved?: boolean;
   waveformPeaks?: RehearsalPeaks;
   startedAt: number;
