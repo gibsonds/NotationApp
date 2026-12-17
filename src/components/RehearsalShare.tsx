@@ -12,8 +12,7 @@ function parseCues(input:string,takes:RehearsalSession[]):Cue[]{
     const match=/^(\d+)\s*\|\s*(\d{1,4}):(\d{2})\s*\|\s*(.{1,160})$/.exec(line);
     if(!match||Number(match[3])>59)throw new Error("Line "+(i+1)+": use take | minutes:seconds | label.");
     const take=Number(match[1])-1,ms=(Number(match[2])*60+Number(match[3]))*1000,label=match[4].trim();
-    const row=takes[take];
-    if(!row||ms>(row.endedAt??row.startedAt)-row.startedAt)throw new Error("Line "+(i+1)+": timestamp must be inside that take.");
+    if(!takes[take]||ms>86_400_000)throw new Error("Line "+(i+1)+": choose a valid timestamp and take.");
     return {take,ms,label};
   });
 }
@@ -76,7 +75,7 @@ export default function RehearsalShare({takes}:{takes:RehearsalSession[]}){
       {!preview&&<>
         <div className="flex flex-wrap gap-3"><label className="text-sm">Title <input className="block border px-2 py-2" value={title} onChange={e=>setTitle(e.target.value)} maxLength={100}/></label>
         <label className="text-sm">Expires in <select className="block border px-2 py-2" value={days} onChange={e=>setDays(Number(e.target.value))}><option value={1}>1 day</option><option value={3}>3 days</option><option value={7}>7 days</option></select></label></div>
-        <label className="block text-sm">Timestamps to share (optional, one per line)
+        <label className="block text-sm">Timestamps to share (optional; use the audio player’s time)
           <textarea className="mt-1 block w-full border p-2" value={cues} onChange={e=>setCues(e.target.value)} placeholder="1 | 8:35 | Chorus and ending" maxLength={8000} rows={3}/>
         </label>
         <button className={button} disabled={busy||!title.trim()} onClick={()=>{
@@ -85,7 +84,7 @@ export default function RehearsalShare({takes}:{takes:RehearsalSession[]}){
         }}>Preview shared report</button>
       </>}
       {preview&&<div className="space-y-2 rounded-md border p-3">
-        <p className="font-medium">{title}</p>
+        <p className="font-medium">{title.trim()}</p>
         <p className="text-sm">{takes.length} full {takes.length===1?"take":"takes"} · {days} {days===1?"day":"days"}</p>
         {preview.map((c,i)=><p className="text-sm" key={i}>Take {c.take+1} · {reviewTime(c.ms)} · {c.label}</p>)}
         <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I’m allowed to share this full audio with anyone I give the link to.</label>

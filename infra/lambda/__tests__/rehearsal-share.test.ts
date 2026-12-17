@@ -33,7 +33,7 @@ async function generate(){
 it("requires affirmative permission and only accepts the authenticated owner’s receipt for one rehearsal",async()=>{
   await expect(manageRehearsalShare("alice",{...input,confirmed:false})).rejects.toThrow("confirm");
   await expect(manageRehearsalShare("alice",{...input,sub:"bob"})).rejects.toThrow("confirm");
-  await expect(manageRehearsalShare("alice",{...input,cues:[{take:1,ms:0,label:"Other"}]})).rejects.toThrow("does not match");
+  await expect(manageRehearsalShare("alice",{...input,cues:[{take:1,ms:0,label:"Other"}]})).rejects.toThrow("valid timestamp and take");
   mock.receipt.mockResolvedValueOnce({...receipt,rehearsalId:id});
   await expect(manageRehearsalShare("alice",input)).rejects.toThrow("not part");
   expect(mock.receipt).toHaveBeenLastCalledWith("alice",id);
@@ -45,7 +45,7 @@ it("returns curated timestamps and take ordinals only; never storage URLs, priva
   const out=await redeemRehearsalShare({share:"open",token},"127.0.0.1");
   expect(out).toMatchObject({report:{title:"Band rehearsal",cues:input.cues,takes:[{bytes:receipt.bytes,mimeType:"audio/wav"}]}});
   const json=JSON.stringify(out);
-  for(const sensitive of [group,id,"alice",token,"s3.","activity"])expect(json).not.toContain(sensitive);
+  for(const sensitive of [group,id,"alice",token,"s3.","activity","durationMs","startedAt","endedAt"])expect(json).not.toContain(sensitive);
   expect(mock.range).not.toHaveBeenCalled();
 });
 it("gates range reads by current capability and validates lengths before S3",async()=>{
@@ -79,4 +79,12 @@ it("cannot revoke another account’s link by passing the known group",async()=>
   const deleted=mock.ddb.mock.calls.at(-1)![0].input.Key;
   expect(deleted).not.toEqual({pk:active.pk,sk:active.sk});
   expect(deleted.sk).toBe(group);
+});
+
+it("does not treat receipt wall time as the length of the shareable media",async()=>{
+  mock.receipt.mockResolvedValueOnce({...receipt,endedAt:2});
+  await expect(manageRehearsalShare("alice",input)).resolves.toMatchObject({active:true});
+  const grant=mock.ddb.mock.calls[0][0].input.TransactItems[0].Put.Item;
+  expect(grant.takes[0]).toEqual({id,bytes:receipt.bytes,mimeType:receipt.mimeType});
+  expect(grant.cues).toEqual(input.cues);
 });

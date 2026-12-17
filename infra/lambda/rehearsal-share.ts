@@ -12,7 +12,9 @@ const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const tokenPattern=/^[A-Za-z0-9_-]{43}$/;
 const ttlDays=new Set([1,3,7]);
 const MAX_TAKES=8;
-type Take={id:string;bytes:number;mimeType:string;durationMs:number};
+// Receipts contain wall-clock times, not the decoded media duration.
+const MAX_CUE_MS=86_400_000;
+type Take={id:string;bytes:number;mimeType:string};
 type Cue={take:number;ms:number;label:string};
 type Grant={sub:string;group:string;ttl:number;title:string;takes:Take[];cues:Cue[]};
 const unavailable=()=>new RequestError(404,"This link expired, was revoked, or is unavailable.");
@@ -48,12 +50,12 @@ export async function manageRehearsalShare(sub:string,body:Record<string,unknown
   const takes=receipts.map((take,i)=>{
     if((take.rehearsalId??take.id)!==group||take.id!==ids[i])throw new RequestError(404,"That take is not part of this rehearsal.");
     const spec=validateBackup(ids[i],{kind:"audio",bytes:take.bytes,mimeType:take.mimeType});
-    return {id:ids[i],bytes:spec.bytes,mimeType:spec.mimeType,durationMs:Math.max(0,take.endedAt-take.startedAt)};
+    return {id:ids[i],bytes:spec.bytes,mimeType:spec.mimeType};
   });
   const cues:Cue[]=body.cues.map(c=>{
     if(!c||typeof c!=="object"||Array.isArray(c)||Object.keys(c).some(k=>!["take","ms","label"].includes(k))||
-       !Number.isSafeInteger(c.take)||!Number.isSafeInteger(c.ms)||c.take<0||c.take>=takes.length||c.ms<0||c.ms>takes[c.take].durationMs)
-        throw new RequestError(400,"Shared timestamp does not match the selected take.");
+       !Number.isSafeInteger(c.take)||!Number.isSafeInteger(c.ms)||c.take<0||c.take>=takes.length||c.ms<0||c.ms>MAX_CUE_MS)
+        throw new RequestError(400,"Choose a valid timestamp and take.");
     return {take:c.take,ms:c.ms,label:label(c.label,160)};
   });
   const token=randomBytes(32).toString("base64url"),digest=hash(token);
@@ -86,7 +88,7 @@ export async function redeemRehearsalShare(body:Record<string,unknown>,sourceIp:
   if(mode==="open"){
     await limitOperation("SHARE_LINK:"+digest,"report",75,3600);
     return {report:{title:row.title,expiresAt:row.ttl*1000,cues:row.cues,
-      takes:row.takes.map(({bytes,mimeType,durationMs})=>({bytes,mimeType,durationMs}))}};
+      takes:row.takes.map(({bytes,mimeType})=>({bytes,mimeType}))}};
   }
   const {take,start,end}=body;
   if(typeof take!=="number"||!Number.isSafeInteger(take)||take<0||take>=row.takes.length||

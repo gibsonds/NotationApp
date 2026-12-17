@@ -9,8 +9,7 @@ const tokenPattern=/^[A-Za-z0-9_-]{43}$/;
 const sharedSchema=z.object({
   title:z.string().min(1).max(100),expiresAt:z.number().int().positive(),
   takes:z.array(z.object({bytes:z.number().int().positive().max(512*1024*1024),
-    mimeType:z.enum(["audio/mp4","audio/webm","audio/ogg","audio/wav","audio/mpeg","audio/aac","audio/x-m4a"]),
-    durationMs:z.number().nonnegative()})).min(1).max(8),
+    mimeType:z.enum(["audio/mp4","audio/webm","audio/ogg","audio/wav","audio/mpeg","audio/aac","audio/x-m4a"])})).min(1).max(8),
   cues:z.array(z.object({take:z.number().int().min(0).max(7),ms:z.number().int().nonnegative(),label:z.string().max(160)})).max(40),
 });
 type SharedReport=z.infer<typeof sharedSchema>;
@@ -44,6 +43,8 @@ export default function SharedRehearsal(){
   const [problem,setProblem]=useState("");
   const [ready,setReady]=useState(false);
   const [selected,setSelected]=useState<number>();
+  const [durations,setDurations]=useState<Record<number,number>>({});
+  const [cueProblem,setCueProblem]=useState("");
   const audio=useRef<HTMLAudioElement>(null),queuedSeek=useRef<number|null>(null);
   useEffect(()=>{
     const request=new AbortController();
@@ -65,10 +66,20 @@ export default function SharedRehearsal(){
     void go();
     return()=>{request.abort();worker?.postMessage({type:"close"});};
   },[]);
+  const seek=(el:HTMLAudioElement,seconds:number)=>{
+    if(Number.isFinite(el.duration) && seconds>=el.duration){
+      setCueProblem("That timestamp falls after the end of this take.");
+      return false;
+    }
+    el.currentTime=seconds;
+    return true;
+  };
   const choose=(i:number,ms=0)=>{
     if(!ready)return;
-    if(i===selected&&audio.current?.readyState){audio.current.currentTime=ms/1000;void audio.current.play().catch(()=>{});}
-    else{queuedSeek.current=ms/1000;setSelected(i);}
+    setCueProblem("");
+    if(i===selected&&audio.current?.readyState){
+      if(seek(audio.current,ms/1000))void audio.current.play().catch(()=>{});
+    }else{queuedSeek.current=ms/1000;setSelected(i);}
   };
   return <main className="mx-auto max-w-3xl space-y-5 p-6 text-slate-950">
     <h1 className="text-2xl font-semibold">{report?.title??"Shared rehearsal"}</h1>
@@ -76,11 +87,16 @@ export default function SharedRehearsal(){
     {!report&&!problem&&<p role="status">Opening shared rehearsal…</p>}
     {report&&<>
       <p>Link expires {new Date(report.expiresAt).toLocaleString()}. Only the full takes and timestamps shown here were shared.</p>
-      <div className="flex flex-wrap gap-3">{report.takes.map((t,i)=><button key={i} className="rounded-md border px-4 py-3"
-        disabled={!ready} onClick={()=>choose(i)}>Full Take {i+1} · {reviewTime(t.durationMs)}</button>)}</div>
+      {cueProblem&&<p role="status">{cueProblem}</p>}
+      <div className="flex flex-wrap gap-3">{report.takes.map((_,i)=><button key={i} className="rounded-md border px-4 py-3"
+        disabled={!ready} onClick={()=>choose(i)}>Full Take {i+1}{durations[i]!==undefined?" · "+reviewTime(durations[i]):""}</button>)}</div>
       {selected!==undefined&&<audio key={selected} ref={audio} aria-label="Shared rehearsal audio" controls preload="metadata"
         src={BASE+"/shared-rehearsal/media/"+selected} className="w-full"
-        onLoadedMetadata={e=>{if(queuedSeek.current!==null){e.currentTarget.currentTime=queuedSeek.current;queuedSeek.current=null;}}}
+        onLoadedMetadata={e=>{
+          const el=e.currentTarget;
+          if(Number.isFinite(el.duration)&&el.duration>0)setDurations(value=>({...value,[selected]:Math.round(el.duration*1000)}));
+          if(queuedSeek.current!==null){seek(el,queuedSeek.current);queuedSeek.current=null;}
+        }}
         onError={()=>setProblem("This audio is unavailable. The link may have expired or been revoked.")}/>}
       {report.cues.length>0&&<section aria-label="Shared timestamps"><h2 className="font-semibold">Timestamps</h2>
         {report.cues.map((c,i)=><button key={i} className="block rounded-md px-3 py-2 text-blue-800" disabled={!ready} onClick={()=>choose(c.take,c.ms)}>
