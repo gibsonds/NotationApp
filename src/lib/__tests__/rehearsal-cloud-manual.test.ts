@@ -78,7 +78,7 @@ it("keeps the S3 backup state when receipt registration is unavailable",async()=
 it("reopens an owner-only catalog take and validates its private activity",async()=>{
   const {listSyncedRehearsals,loadSyncedRehearsalLog}=await import("../rehearsal-cloud");
   const signal=new AbortController().signal;
-  const data=JSON.stringify({format:"charts-rehearsal-v1",session:{id:take.id,waveformPeaks:{bucketMs:1000,peaks:[null,1]}},events:[
+  const data=JSON.stringify({format:"charts-rehearsal-v1",session:{id:take.id,waveformPeaks:{bucketMs:1000,peaks:[null,1]},plannedSet:{title:"Set one",songs:["Unlinked title","Another song"]}},events:[
     {sessionId:take.id,seq:0,elapsedMs:1,wallTime:2,kind:"chart",title:"Set one"},
   ]});
   const eventsUrl=grantUrl.replace(/recording.webm/,"activity.json");
@@ -87,6 +87,6 @@ it("reopens an owner-only catalog take and validates its private activity",async
     .mockResolvedValueOnce(new Response(data,{headers:{"content-length":String(data.length),"content-type":"application/json"}}));
   const [remote]=await listSyncedRehearsals(take.owner,signal);
   expect(remote).toMatchObject({id:take.id,owner:take.owner,localAudioRemoved:true,reportSynced:true});
-  expect((await loadSyncedRehearsalLog(remote,signal))).toMatchObject({events:[{title:"Set one"}],waveformPeaks:{bucketMs:1000,peaks:[null,1]}});
+  expect((await loadSyncedRehearsalLog(remote,signal))).toMatchObject({events:[{title:"Set one"}],waveformPeaks:{bucketMs:1000,peaks:[null,1]},plannedSet:{title:"Set one",songs:["Unlinked title","Another song"]}});
   expect(mocks.put).not.toHaveBeenCalled();
 });

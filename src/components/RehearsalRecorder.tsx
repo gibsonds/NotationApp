@@ -9,6 +9,10 @@ import { appendChunk, appendEvent, chooseRecordingMime, discardBackedUpAudio, el
   type RehearsalEvent, type RehearsalMarker, type RehearsalPerformControls, type RehearsalSession } from "@/lib/rehearsal-recording";
 import {readPerformRehearsalSection} from "@/lib/rehearsal-chart-jump";
 import {watchRehearsalPeaks} from "@/lib/rehearsal-peaks";
+import {getSongs} from "@/lib/song-bank";
+import {getSets} from "@/lib/song-sets";
+import {OpenStandaloneRehearsalEvent,rehearsalPlans} from "@/lib/rehearsal-plan";
+import {discoverRehearsalInputs,missingRehearsalInput,rehearsalAudioConstraints,type RehearsalInput} from "@/lib/rehearsal-input";
 import {shareWaveform} from "@/lib/shared-rehearsal-report";
 import RehearsalShare from "@/components/RehearsalShare";
 import RehearsalReview from "@/components/RehearsalReview";
@@ -21,7 +25,7 @@ type Phase="idle"|"starting"|"recording"|"paused"|"stopping";
 type EventData=Omit<RehearsalEvent,"sessionId"|"seq"|"elapsedMs"|"wallTime">;
 interface Active {
   session:RehearsalSession; recorder:MediaRecorder; stream:MediaStream;
-  origin:number; pausedAt:number|null; outsideChart:boolean; queue:Promise<void>; seq:number; failure:string;
+  origin:number; pausedAt:number|null; outsideChart:boolean; chartContext:boolean; queue:Promise<void>; seq:number; failure:string;
   cleanup:()=>void; log:(event:EventData)=>Promise<boolean>;
 }
 const audioElapsed=(a:Active)=>Math.max(0,(a.pausedAt??performance.now())-a.origin);
@@ -80,7 +84,15 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   },[owner,open,catalogVersion]);
   const [uploading,setUploading]=useState<string|null>(null);
   const [logActivity,setLogActivity]=useState(true);
+  const [standaloneMode,setStandaloneMode]=useState(false);
   const [keepAwake,setKeepAwake]=useState(true);
+  const [planKey,setPlanKey]=useState("");
+  const [input,setInput]=useState<RehearsalInput>();
+  const [inputs,setInputs]=useState<RehearsalInput[]>([]);
+  const [inputSetup,setInputSetup]=useState(false);
+  const choosingInput=useRef(false);
+  const plans=owner&&open&&phase==="idle"?rehearsalPlans(getSongs(),getSets()):[];
+  const selectedPlan=plans.find(p=>p.key===planKey)?.plan;
   const active=useRef<Active|null>(null);
   const [combinedBusy,setCombinedBusy]=useState(false);
   const [recentCombined,setRecentCombined]=useState("");
@@ -126,7 +138,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   const mark = useCallback<RehearsalMarker>(async section => {
     const a=active.current;
     if (!a || a.recorder.state!=="recording" || a.session.owner!==currentOwner()) return false;
-    return a.log(a.outsideChart?{kind:"marker"}:{...chartEvent(),...section,kind:"marker"});
+    return a.log(a.outsideChart||!a.chartContext?{kind:"marker"}:{...chartEvent(),...section,kind:"marker"});
   },[]);
   useEffect(()=>{
     onMarkerReady?.(phase==="recording" ? mark : null);
@@ -232,11 +244,39 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[owner]);
   useEffect(()=>{
+    const enterStandalone=()=>{
+      if(!currentOwner())return;
+      if(!active.current&&!starting.current){setStandaloneMode(true);setLogActivity(false);}
+      setOpen(true);
+    };
+    window.addEventListener(OpenStandaloneRehearsalEvent,enterStandalone);
+    return ()=>window.removeEventListener(OpenStandaloneRehearsalEvent,enterStandalone);
+  },[]);
+  const chooseMicrophone=async()=>{
+    const account=currentOwner(),media=navigator.mediaDevices;
+    if(!account||choosingInput.current||active.current||starting.current)return;
+    if(!media?.enumerateDevices||!media?.getUserMedia){
+      setNotice("This browser doesn’t expose microphone choices. Use System default.");return;
+    }
+    if(media.getSupportedConstraints?.().deviceId!==true){
+      setNotice("Choose the microphone in your system settings. This browser does not let Charts pick it.");return;
+    }
+    choosingInput.current=true;setInputSetup(true);setError("");setNotice("");
+    try {
+      const choices=await discoverRehearsalInputs(media);
+      if(mounted.current&&currentOwner()===account){
+        setInputs(choices);
+        if(!choices.length)setNotice("This browser does not expose a named microphone. Use System default.");
+      }
+    }catch{if(mounted.current&&currentOwner()===account)setError("Couldn’t list microphones. Allow microphone access, or use System default.");}
+    finally{choosingInput.current=false;if(mounted.current)setInputSetup(false);}
+  };
+  useEffect(()=>{
     const preserveRecording=(event:Event)=>{
-      if(starting.current || active.current) {
+      if(starting.current || active.current || choosingInput.current) {
         event.preventDefault();
         setOpen(true);
-        setError("Stop and save this take before switching songbooks.");
+        setError(choosingInput.current?"Finish microphone selection before switching songbooks.":"Stop and save this take before switching songbooks.");
       }
     };
     window.addEventListener(BeforeSongbookSwitchEvent,preserveRecording);
@@ -251,28 +291,32 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   },[phase]);
 
   const start=async(rehearsalId?:string)=>{
-    if(starting.current || active.current || !consent) return;
+    if(starting.current || active.current || choosingInput.current || !consent) return;
     const account=currentOwner();
     if(!account){setError("Open your signed-in songbook first.");return;}
     if(!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder==="undefined"){
       setError("This browser cannot record audio. Use your own recorder for tonight.");return;
     }
+    const inputId=input?.id??"";
+    const plannedSet=rehearsalId?sessions.find(s=>s.owner===account&&s.rehearsalId===rehearsalId&&s.plannedSet)?.plannedSet:selectedPlan;
     starting.current=true;
     setPhase("starting");setOutsideChart(false);setError("");setNotice("");setElapsed(0);
     let stream:MediaStream|undefined;
     let created:RehearsalSession|undefined;
     try {
-      stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:{ideal:2}}});
+      stream=await navigator.mediaDevices.getUserMedia(rehearsalAudioConstraints(inputId));
+      const received=stream.getAudioTracks?.()[0]?.getSettings?.().deviceId;
+      if(inputId&&received&&received!==inputId)throw new Error("The browser did not use the selected microphone. Reconnect it or choose System default.");
       if(!mounted.current || currentOwner()!==account) throw new Error("Account changed; recording cancelled.");
       const mime=chooseRecordingMime(m=>MediaRecorder.isTypeSupported(m));
       const recorder=new MediaRecorder(stream,{audioBitsPerSecond:160000,...(mime?{mimeType:mime}:{})});
       const baseMime=recorder.mimeType.split(";")[0] || mime?.split(";")[0] || "audio/webm";
       const session:RehearsalSession={id:crypto.randomUUID(),owner:account,rehearsalId:rehearsalId??crypto.randomUUID(),startedAt:Date.now(),mimeType:baseMime,
         bitrate:recorder.audioBitsPerSecond||160000,state:"recording",bytes:0,chunks:0,
-        autoBackup:false};
+        autoBackup:false,...(plannedSet?{plannedSet}:{})};
       await putSession(session);created=session;
       if(!mounted.current || currentOwner()!==account) throw new Error("Account changed; recording cancelled.");
-      const a:Active={session,recorder,stream,origin:performance.now(),pausedAt:null,outsideChart:false,queue:Promise.resolve(),seq:0,failure:"",
+      const a:Active={session,recorder,stream,origin:performance.now(),pausedAt:null,outsideChart:false,chartContext:!standaloneMode||logActivity,queue:Promise.resolve(),seq:0,failure:"",
         cleanup:()=>{},log:async()=>false};
       active.current=a;
       let peaks:ReturnType<typeof watchRehearsalPeaks>;
@@ -378,7 +422,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
       if(a){a.cleanup();active.current=null;}
       stream?.getTracks().forEach(t=>t.stop());
       if(created)await putSession({...created,state:"interrupted",endedAt:Date.now(),error:errorText(e)}).catch(()=>{});
-      if(mounted.current){setError(errorText(e));setPhase("idle");}
+      if(mounted.current){setError(inputId&&missingRehearsalInput(e)?"The selected microphone is unavailable. Reconnect it or choose System default. Nothing was recorded.":errorText(e));setPhase("idle");}
     } finally{starting.current=false;}
   };
 
@@ -454,7 +498,26 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
         <section id="rehearsal-recorder-panel" aria-label="Rehearsal recorder" className="mb-2 w-[min(440px,calc(100dvw-max(0.75rem,env(safe-area-inset-left))-max(0.75rem,env(safe-area-inset-right))))] max-h-[min(65dvh,calc(100dvh-10rem-env(safe-area-inset-bottom)-env(safe-area-inset-top)))] overflow-y-auto bg-white text-gray-900 shadow-2xl border border-gray-200 rounded-xl p-4 space-y-3">
           <div className="flex items-center justify-between"><h2 className="font-semibold">Rehearsal recorder</h2><button className={control} onClick={()=>{setOpen(false);setReview(null);}}>Close</button></div>
           {phase==="idle"&&<>
-            <p className="text-sm text-gray-600">Charts saves the take on this device. Keep Charts open and the screen unlocked while recording.</p>
+            <p className="text-sm text-gray-600">No chart needed. Charts saves the take on this device. Keep Charts open and the screen unlocked.</p>
+            <label className="block text-sm font-medium">Planned setlist
+              <select value={planKey} onChange={e=>setPlanKey(e.target.value)} className="mt-1 min-h-11 w-full rounded border border-gray-300 bg-white px-2">
+                <option value="">No setlist</option>
+                {plans.map(({key,plan})=><option key={key} value={key}>{plan.title} ({plan.songs.length} songs)</option>)}
+              </select>
+              <span className="block text-xs font-normal text-gray-600">Optional for a new rehearsal. Saves the order as planned, not as songs played.</span>
+            </label>
+            <div className="flex flex-wrap items-end gap-1.5">
+              <label className="min-w-32 flex-1 text-sm font-medium">Microphone
+                <select value={input?.id??""} onChange={e=>setInput(inputs.find(d=>d.id===e.target.value))}
+                  disabled={inputSetup} className="mt-1 min-h-11 w-full rounded border border-gray-300 bg-white px-2">
+                  <option value="">System default</option>
+                  {input&&!inputs.some(d=>d.id===input.id)&&<option value={input.id}>{input.label} (unavailable)</option>}
+                  {inputs.map(d=><option key={d.id} value={d.id}>{d.label}</option>)}
+                </select>
+              </label>
+              <button type="button" className={control+" border border-gray-300"} disabled={inputSetup||combinedBusy}
+                onClick={()=>void chooseMicrophone()}>{inputSetup?"Getting microphones…":inputs.length?"Refresh microphones":"Choose microphone"}</button>
+            </div>
             <fieldset className="rounded-lg border border-gray-200 px-3 pb-2">
               <legend className="px-1 text-sm font-medium">Before you start</legend>
               <label className="flex min-h-11 items-center gap-2 text-sm">
@@ -463,9 +526,9 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
             <label className="flex items-center gap-2 min-h-11 text-sm"><input type="checkbox" checked={logActivity} onChange={e=>setLogActivity(e.target.checked)}/> Record chart activity for later alignment</label>
             <label className="flex items-center gap-2 min-h-11 text-sm"><input type="checkbox" checked={keepAwake} onChange={e=>setKeepAwake(e.target.checked)}/> Keep screen awake (if supported)</label>
             </fieldset>
-            {continuingId&&<button className={control+" bg-red-600 text-white w-full disabled:opacity-50"} disabled={!consent||combinedBusy}
+            {continuingId&&<button className={control+" bg-red-600 text-white w-full disabled:opacity-50"} disabled={!consent||combinedBusy||inputSetup}
               onClick={()=>void start(continuingId)}>Start another take in this rehearsal</button>}
-            <button className={control+(continuingId?" border":" bg-red-600 text-white")+" w-full disabled:opacity-50"} disabled={!consent||combinedBusy} onClick={()=>void start()}>● {continuingId?"Start a new rehearsal":"Start rehearsal"}</button>
+            <button className={control+(continuingId?" border":" bg-red-600 text-white")+" w-full disabled:opacity-50"} disabled={!consent||combinedBusy||inputSetup} onClick={()=>void start()}>● {continuingId?"Start a new rehearsal":"Start rehearsal"}</button>
           </>}
           {activeNow&&<div className="flex flex-wrap gap-2"><button className={control+" bg-gray-100"} disabled={phase==="stopping"} onClick={togglePause}>{phase==="paused"?"Resume":"Pause"}</button><button className={control+" bg-red-600 text-white"} disabled={phase==="stopping"} onClick={stop}>Stop &amp; save</button><button className={control+" bg-gray-100"} disabled={phase!=="recording"} onClick={()=>void mark().then(saved=>{if(saved)setNotice("Spot marked.");})}>Mark this spot</button><button className={control+" bg-gray-100"} disabled={phase!=="recording"} aria-pressed={outsideChart} onClick={toggleOutsideChart}>{outsideChart?"Back in Charts":"Using outside chart"}</button></div>}
           {combinedBusy&&<p role="status" className="text-sm">Opening private rehearsal report…</p>}

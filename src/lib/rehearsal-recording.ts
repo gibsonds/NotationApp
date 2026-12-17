@@ -1,5 +1,6 @@
 // Rehearsal media stays in IndexedDB until explicitly exported or backed
 // up to private S3. IndexedDB can be evicted; it is not an archival store.
+import type {PlannedRehearsal} from "./rehearsal-plan";
 import type {RehearsalPeaks} from "./rehearsal-peaks";
 
 export type RehearsalState = "recording" | "complete" | "interrupted";
@@ -7,6 +8,7 @@ export interface RehearsalSession {
   id: string;
   owner: string;
   rehearsalId?: string;
+  plannedSet?: PlannedRehearsal;
   reportSynced?: boolean;
   /** Present only on a take loaded from the owner catalog. */
   syncedEventsBytes?: number;
