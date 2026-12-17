@@ -3,6 +3,7 @@ import { AUTH_ENABLED, COOKIE_SESSIONS, browserRequestHeaders, getAccessToken, g
 import { MAX_REHEARSAL_BYTES, readAudio, readEventLog, putSession, type RehearsalEvent, type RehearsalSession } from "@/lib/rehearsal-recording";
 
 import {z} from "zod";
+import {plannedRehearsalSchema,type PlannedRehearsal} from "./rehearsal-plan";
 import type {RehearsalPeaks} from "./rehearsal-peaks";
 import {combinedReviewId,combinedReviewSchema,privateReviewAudioUrl} from "./rehearsal-combined";
 
@@ -110,8 +111,8 @@ const timelineEvent=z.object({
   position:z.number().optional(),hidden:z.boolean().optional(),
 });
 const waveform=z.object({bucketMs:z.number().int().min(1000).max(86000),peaks:z.array(z.number().min(0).max(1).nullable()).max(3600)});
-const archive=z.object({format:z.literal("charts-rehearsal-v1"),session:z.object({id:combinedReviewId,waveformPeaks:z.unknown().optional()}),events:z.array(timelineEvent).max(40000)});
-export async function loadSyncedRehearsalLog(session:RehearsalSession,signal:AbortSignal):Promise<{events:RehearsalEvent[];waveformPeaks?:RehearsalPeaks}> {
+const archive=z.object({format:z.literal("charts-rehearsal-v1"),session:z.object({id:combinedReviewId,waveformPeaks:z.unknown().optional(),plannedSet:plannedRehearsalSchema.optional().catch(undefined)}),events:z.array(timelineEvent).max(40000)});
+export async function loadSyncedRehearsalLog(session:RehearsalSession,signal:AbortSignal):Promise<{events:RehearsalEvent[];waveformPeaks?:RehearsalPeaks;plannedSet?:PlannedRehearsal}> {
   const id=combinedReviewId.parse(session.id).toLowerCase(), bytes=session.syncedEventsBytes;
   if(!bytes||!Number.isSafeInteger(bytes)||bytes<1||bytes>8*1024*1024)throw new Error("Unexpected private rehearsal activity size.");
   const data=await reportRequest(session.owner,id,{takeEvents:true,bytes},signal);
@@ -134,7 +135,7 @@ export async function loadSyncedRehearsalLog(session:RehearsalSession,signal:Abo
   assertOwner(session.owner);
   if(log.session.id.toLowerCase()!==id)throw new Error("The rehearsal activity did not match its take.");
   const peaks=waveform.safeParse(log.session.waveformPeaks);
-  return {events:log.events.filter(e=>e.sessionId.toLowerCase()===id),...(peaks.success?{waveformPeaks:peaks.data}:{})};
+  return {events:log.events.filter(e=>e.sessionId.toLowerCase()===id),...(peaks.success?{waveformPeaks:peaks.data}:{}),...(log.session.plannedSet?{plannedSet:log.session.plannedSet}:{})};
 }
 
 export async function loadCombinedReview(owner:string,id:string,signal:AbortSignal) {

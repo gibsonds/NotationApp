@@ -6,6 +6,7 @@ import RehearsalHistory from "@/components/RehearsalHistory";
 import {requestRehearsalChartJump} from "@/lib/rehearsal-chart-jump";
 import {confirmedPlays,confirmedSongs,estimatePulse,MAX_TEMPO_SECONDS,rehearsalSectionAt,rehearsalTimeline,reviewTime,type ConfirmedPlay,type ReviewNote} from "@/lib/rehearsal-review";
 
+import type {PlannedRehearsal} from "@/lib/rehearsal-plan";
 import type {RehearsalPeaks} from "@/lib/rehearsal-peaks";
 import type {CombinedReview} from "@/lib/rehearsal-combined";
 import {loadCombinedAudio,loadTakeAudio,loadSyncedRehearsalLog} from "@/lib/rehearsal-cloud";
@@ -36,6 +37,8 @@ export default function RehearsalReview({session,initialMs,combined,takeNavigati
   const [src,setSrc]=useState(""), [events,setEvents]=useState<RehearsalEvent[]>([]);
   const [problem,setProblem]=useState(""), [duration,setDuration]=useState(0);
   const [syncedPeaks,setSyncedPeaks]=useState<RehearsalPeaks>();
+  const [syncedPlan,setSyncedPlan]=useState<PlannedRehearsal>();
+  const plannedSet=session.plannedSet??syncedPlan;
   const [loadedAudio,setLoadedAudio]=useState<Blob|null>(null);
   const [busy,setBusy]=useState(false), [pulse,setPulse]=useState<Record<number,string>>({});
   const [notes,setNotes]=useState<ReviewNote[]>([]), [draft,setDraft]=useState("");
@@ -103,7 +106,7 @@ export default function RehearsalReview({session,initialMs,combined,takeNavigati
     const logAbort=new AbortController();
     if(session.syncedEventsBytes){
       void loadSyncedRehearsalLog(session,AbortSignal.any([logAbort.signal,AbortSignal.timeout(25000)]))
-        .then(log=>{if(active){setEvents(log.events);setSyncedPeaks(log.waveformPeaks);}})
+        .then(log=>{if(active){setEvents(log.events);setSyncedPeaks(log.waveformPeaks);setSyncedPlan(log.plannedSet);}})
         .catch(()=>{if(active)setProblem("The private activity log couldn’t be loaded. Audio is still available.");});
     }else void readEventLog(session.owner,session.id).then(b=>b.text()).then(json=>{
       if(active&&loadId.current===generation){const log=JSON.parse(json);setEvents(Array.isArray(log.events)?log.events:[]);}
@@ -236,6 +239,12 @@ export default function RehearsalReview({session,initialMs,combined,takeNavigati
         {spoken.map((n,i)=><div key={i} className="text-sm"><button className={action} disabled={!src} onClick={()=>play(n.fromMs??n.atMs,n.toMs??n.atMs+12000)}>▶ {reviewTime(n.atMs)}</button>{n.text}</div>)}
         {notes.filter(n=>n.category==="Spoken comment").map((n,i)=><div key={"local"+i} className="text-sm"><button className={action} disabled={!src} onClick={()=>play(n.atMs,n.atMs+15000)}>▶ {reviewTime(n.atMs)}</button>{n.text}</div>)}
       </section>
+      {plannedSet&&<section aria-label="Planned setlist" className="space-y-2 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
+        <h2 className="font-semibold">Planned setlist</h2>
+        <p className="text-sm">{plannedSet.title}</p>
+        <p className="text-sm text-slate-600">Saved when recording began. This is not a list of songs that were played.</p>
+        <ol className="max-h-52 list-decimal overflow-y-auto pl-6 text-sm leading-relaxed">{plannedSet.songs.map((title,i)=><li key={i}>{title}</li>)}</ol>
+      </section>}
       <section aria-label="Rehearsal playback" className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
         <div className="flex flex-wrap items-baseline justify-between gap-1">
           <h2 className="font-semibold">{new Date(session.startedAt).toLocaleString()}</h2>

@@ -8,6 +8,8 @@ const mock=vi.hoisted(()=>({
   list:vi.fn(),backup:vi.fn(),catalog:vi.fn(),
 }));
 vi.mock("@/lib/auth",()=>({AUTH_ENABLED:true,BeforeSongbookSwitchEvent:"test-book-switch",getSnapshot:()=>mock.auth,subscribe:()=>()=>{}}));
+vi.mock("@/lib/song-bank",()=>({getSongs:()=>[]}));
+vi.mock("@/lib/song-sets",()=>({getSets:()=>[]}));
 vi.mock("@/lib/songbook-storage",()=>({songbookScopeIsCurrent:()=>true}));
 vi.mock("@/store/score-store",()=>({useScoreStore:{getState:()=>({uiState:{}})}}));
 vi.mock("@/lib/rehearsal-recording",()=>({listRehearsals:mock.list}));
