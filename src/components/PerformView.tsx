@@ -73,6 +73,7 @@ interface PerformViewProps {
   score: Score;
   onExit: () => void;
   onOpenMySongs?: () => void;
+  onOpenSets?: () => void;
   onMarkRehearsalSpot?: RehearsalMarker | null;
   rehearsalControls?: RehearsalPerformControls | null;
   rehearsalDestination?: RehearsalChartDestination;
@@ -85,7 +86,7 @@ interface PerformViewProps {
  * size, leading, and kerning live (persisted globally to localStorage).
  * Esc or the Done button returns to edit mode.
  */
-export default function PerformView({ score, onExit, onOpenMySongs, onMarkRehearsalSpot, rehearsalControls, rehearsalDestination, rehearsalBookId }: PerformViewProps) {
+export default function PerformView({ score, onExit, onOpenMySongs, onOpenSets, onMarkRehearsalSpot, rehearsalControls, rehearsalDestination, rehearsalBookId }: PerformViewProps) {
   const [prefs, setPrefs] = useState<PerformPrefs>(loadPrefs);
   const setScore = useScoreStore(s => s.setScore);
   const setUIState = useScoreStore(s => s.setUIState);
@@ -1243,6 +1244,8 @@ export default function PerformView({ score, onExit, onOpenMySongs, onMarkRehear
             <span>Library</span>
           </button>
         )}
+        {onOpenSets&&<button type="button" onClick={onOpenSets} aria-label="Open Sets"
+          className="min-h-11 rounded-xl border border-white/10 bg-gray-900/80 px-3 text-sm font-semibold text-blue-100 shadow hover:bg-gray-800">Sets</button>}
       </div>
 
       {/* Big floating Pause / Continue — always visible during perform

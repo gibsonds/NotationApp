@@ -31,6 +31,7 @@ interface MenuBarProps {
   onResetAndPullFromCloud?: () => void;
   onPasteLyrics?: () => void;
   onMySongs?: () => void;
+  onSets?: () => void;
   onSendFeedback?: () => void;
   onApiKeys?: () => void;
   onEditTrace?: () => void;
@@ -128,7 +129,7 @@ function MenuDropdown({ label, items, isOpen, onToggle, onClose, onItemClick }: 
 export default function MenuBar({
   zoom, onZoomChange, onPrint, onOpenAutosave, onForcePushCloud,
   onExportAllSongs, onImportSongbook, onResetAndPullFromCloud,
-  onPasteLyrics, onMySongs, onApiKeys, onEditTrace,
+  onPasteLyrics, onMySongs, onSets, onApiKeys, onEditTrace,
   onToggleSidebar, sidebarOpen, onSendFeedback,
 }: MenuBarProps) {
   const {
@@ -538,6 +539,9 @@ export default function MenuBar({
 
         {onMySongs && <button type="button" onClick={() => { closeMenu(); onMySongs(); }} aria-label="Open My Songs and songbooks"
           className="min-h-11 px-3 text-xs font-medium text-gray-200 hover:bg-white/10 rounded focus:outline-none focus:ring-2 focus:ring-blue-500">My Songs</button>}
+
+        {onSets && <button type="button" onClick={() => { closeMenu(); onSets(); }} aria-label="Open Sets"
+          className="min-h-11 rounded px-3 text-xs font-semibold text-blue-200 hover:bg-white/10 focus:outline-none focus:ring-2 focus:ring-blue-500">Sets</button>}
 
         <AccountStatus />
 

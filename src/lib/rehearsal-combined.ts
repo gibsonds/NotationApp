@@ -5,7 +5,7 @@ export const combinedReviewId=z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9
 export const pendingCombinedReview="notation-app-pending-combined-review";
 const ms=z.number().int().min(0).max(86_400_000);
 const id=z.string().min(1).max(200);
-const event=z.object({kind:z.enum(["chart","scroll","visibility","marker","stop"]),sessionId:combinedReviewId,
+const event=z.object({kind:z.enum(["chart","scroll","visibility","marker","stop","outside-chart","back-in-charts"]),sessionId:combinedReviewId,
   seq:z.number().int().positive(),elapsedMs:ms,wallTime:z.number().int().positive(),chartId:id.optional(),
   title:z.string().max(240).optional(),bookId:id.optional(),sectionId:id.optional(),sectionLabel:z.string().max(240).optional(),
   position:z.number().optional(),hidden:z.boolean().optional()});

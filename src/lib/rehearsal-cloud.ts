@@ -105,7 +105,7 @@ export async function listSyncedRehearsals(owner:string,signal:AbortSignal):Prom
 const optionalText=z.string().max(240).optional();
 const timelineEvent=z.object({
   sessionId:combinedReviewId,seq:z.number().int().nonnegative(),elapsedMs:z.number().int().min(0).max(86_400_000),
-  wallTime:z.number().int().positive(),kind:z.enum(["chart","scroll","visibility","marker","stop"]),
+  wallTime:z.number().int().positive(),kind:z.enum(["chart","scroll","visibility","marker","stop","outside-chart","back-in-charts"]),
   chartId:optionalText,title:optionalText,bookId:optionalText,sectionId:optionalText,sectionLabel:optionalText,
   position:z.number().optional(),hidden:z.boolean().optional(),
 });

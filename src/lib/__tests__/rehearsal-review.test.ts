@@ -50,3 +50,19 @@ describe("confirmed playing",()=>{
     expect(confirmedPlays(candidates,0)).toEqual([]);
   });
 });
+
+it("does not assign outside-chart recording time to the chart left open on screen",()=>{
+  const timeline=rehearsalTimeline([
+    chart(0,0,"Visible song","shown"),
+    {kind:"outside-chart",seq:1,elapsedMs:2000},
+    chart(2,2010,"Stray background chart","stray"),
+    {kind:"marker",seq:3,elapsedMs:2500},
+    {kind:"back-in-charts",seq:4,elapsedMs:5000},
+    chart(5,5000,"Visible song","shown"),
+    {kind:"outside-chart",seq:6,elapsedMs:7000},
+  ],9000);
+  expect(timeline.outsideCharts).toEqual([{startMs:2000,endMs:5000},{startMs:7000,endMs:9000}]);
+  expect(timeline.songs.map(s=>[s.title,s.ms])).toEqual([["Visible song",4000]]);
+  expect(timeline.spans.map(s=>s.startMs)).toEqual([0,5000]);
+  expect(timeline.markers).toEqual([{kind:"marker",seq:3,elapsedMs:2500}]);
+});

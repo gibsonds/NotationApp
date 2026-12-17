@@ -34,6 +34,8 @@ export default function PerformRehearsalMarker({ onMark,controls }: { onMark: ()
         </svg>
         Mark this spot
       </button>
+      <button type="button" className={secondary+(controls.outsideChart?" border-amber-300 text-amber-200":"")} aria-pressed={controls.outsideChart}
+        disabled={controls.phase!=="recording"} onClick={controls.toggleOutsideChart}>{controls.outsideChart?"Back in Charts":"Using outside chart"}</button>
       <div aria-label="Rehearsal recording controls" className="flex gap-1">
         <button type="button" className={secondary} disabled={controls.phase==="stopping"} onClick={controls.togglePause}>{controls.phase==="paused"?"Resume":"Pause"}</button>
         <button type="button" className={secondary+" text-red-200"} disabled={controls.phase==="stopping"} onClick={controls.stop}>{controls.phase==="stopping"?"Saving…":"Stop & save"}</button>

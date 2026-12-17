@@ -6,6 +6,7 @@ import { songbookScopeIsCurrent } from "@/lib/songbook-storage";
 import { useScoreStore } from "@/store/score-store";
 import { saveSnapshot } from "@/lib/autosave";
 import AutosaveRecoveryDialog from "@/components/AutosaveRecoveryDialog";
+import {readPerformSetlist} from "@/lib/perform-setlist";
 import SetsPanel from "@/components/SetsPanel";
 import { PickSetBody, PickSongsBody } from "@/components/AddToSetSheet";
 import { getSets, SetsUpdatedEvent, songSetMembership, type SongSet } from "@/lib/song-sets";
@@ -46,7 +47,7 @@ type SyncStatus = "idle" | CloudSyncStatus;
 // triggers a "getSnapshot should be cached" loop.
 const EMPTY_STRINGS: string[] = [];
 
-export default function MySongsModal({ onClose }: { onClose: () => void }) {
+export default function MySongsModal({ onClose, initialTab="songs" }: { onClose: () => void; initialTab?: "songs"|"sets" }) {
   const auth = useSyncExternalStore(subscribeAuth, getAuthSnapshot, getAuthSnapshot);
   const hasSelectedBook = !AUTH_ENABLED || (auth.status === "signed-in" && !!auth.verifiedAccount &&
     auth.memberships.some(book => book.songbookId === auth.activeSongbookId));
@@ -78,7 +79,7 @@ export default function MySongsModal({ onClose }: { onClose: () => void }) {
   );
   const [pasteCode, setPasteCode] = useState("");
   const [showSync, setShowSync] = useState(false);
-  const [activeTab, setActiveTab] = useState<"songs" | "sets">("songs");
+  const [activeTab, setActiveTab] = useState<"songs" | "sets">(initialTab);
   const [linkCopied, setLinkCopied] = useState(false);
   const [codeCopied, setCodeCopied] = useState(false);
   // Per-row UI state
@@ -404,13 +405,17 @@ export default function MySongsModal({ onClose }: { onClose: () => void }) {
     performSave(true);
   };
 
-  const handleLoad = async (entry: SongBankEntry) => {
+  const handleLoad = async (entry: SongBankEntry, referenceMode?:"perform"|"edit") => {
     logEvent({ event: "mysongs_load", scoreType: scoreTypeOf(entry.score) });
     // Take an autosave snapshot of the OUTGOING score before replacing it.
     // Recovery from this snapshot is how we get back from accidental Loads
     // that overwrite unsaved work — exactly what bit us before.
     if (score) {
       try { await saveSnapshot(score); } catch { /* best-effort */ }
+    }
+    if(referenceMode&&AUTH_ENABLED){
+      const now=getAuthSnapshot();
+      if(!scopeCurrent()||now.verifiedAccount?.sub!==auth.verifiedAccount?.sub||now.activeSongbookId!==auth.activeSongbookId)return;
     }
     setScore(entry.score);
     // Auto-flip into perform mode when loading a chord-chart song. Bands
@@ -420,7 +425,7 @@ export default function MySongsModal({ onClose }: { onClose: () => void }) {
     const isChordChart = !!(entry.score.sections && entry.score.sections.length > 0);
     setUIState({
       currentSongId: entry.id,
-      ...(isChordChart && { performMode: true }),
+      ...(referenceMode?{performMode:referenceMode==="perform",activeSetId:null}:isChordChart?{performMode:true}:{}),
     });
     onClose();
   };
@@ -811,7 +816,7 @@ export default function MySongsModal({ onClose }: { onClose: () => void }) {
       >
         <div className="px-5 py-4 border-b border-gray-200 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <h2 className="font-semibold text-gray-900 text-base">My Songs</h2>
+            <h2 className="font-semibold text-gray-900 text-base">{activeTab==="sets"?"Sets":"My Songs"}</h2>
             <SongbookSwitcher onSwitched={() => void runSync()} />
             {badge}
           </div>
@@ -838,6 +843,7 @@ export default function MySongsModal({ onClose }: { onClose: () => void }) {
               <button
                 key={t}
                 type="button"
+                aria-pressed={active}
                 onClick={() => {
                   setActiveTab(t);
                   if (t !== "songs") exitSelectMode();
@@ -1028,10 +1034,32 @@ export default function MySongsModal({ onClose }: { onClose: () => void }) {
         <div className="flex-1 flex flex-row min-h-0 overflow-hidden">
           <div className={`flex flex-col min-w-0 ${rightPane.kind ? "hidden md:flex md:flex-1" : "flex-1"}`}>
         {activeTab === "sets" ? (
-          <SetsPanel
-            onClose={onClose}
-            onPickSongs={(setId) => setRightPane({ kind: "pickSongs", targetSetId: setId })}
-          />
+          <>
+            {(() => {
+              const referenceSets=songs.flatMap(entry=>{
+                const groups=readPerformSetlist(entry.score,[]);
+                return groups?[{entry,count:groups.reduce((n,g)=>n+g.rows.length,0)}]:[];
+              });
+              return referenceSets.length>0&&<section aria-label="Setlist charts" className="max-h-[40%] shrink-0 overflow-y-auto border-b border-gray-200 bg-white px-4 py-3">
+                <h3 className="text-sm font-semibold text-gray-900">Setlist charts</h3>
+                <p className="text-xs text-gray-600">These open the original setlists from your current songbook, not separate copies.</p>
+                <ul className="divide-y divide-gray-100">
+                  {referenceSets.map(({entry,count})=><li key={entry.id} className="flex flex-wrap items-center justify-between gap-x-2 py-1.5">
+                    <div className="min-w-0"><div className="break-words text-sm font-medium text-gray-900">{entry.title}</div><p className="text-xs text-gray-600">{count} {count===1?"song":"songs"}</p></div>
+                    <div className="flex flex-wrap gap-1">
+                      <button type="button" className="min-h-11 rounded px-2 text-sm font-medium text-blue-800 hover:bg-blue-50" onClick={()=>void handleLoad(entry,"perform")}>Open in Perform</button>
+                      <button type="button" className="min-h-11 rounded px-2 text-sm font-medium text-blue-800 hover:bg-blue-50" onClick={()=>void handleLoad(entry,"edit")}>Edit chart</button>
+                    </div>
+                  </li>)}
+                </ul>
+              </section>;
+            })()}
+            <div className="shrink-0 bg-gray-50 px-4 pt-2 text-sm font-semibold text-gray-900">Sets on this device</div>
+            <SetsPanel
+              onClose={onClose}
+              onPickSongs={(setId) => setRightPane({ kind: "pickSongs", targetSetId: setId })}
+            />
+          </>
         ) : (
         <div className="flex-1 overflow-y-auto">
           {songs.length === 0 ? (
