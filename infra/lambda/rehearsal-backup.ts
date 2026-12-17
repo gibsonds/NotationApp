@@ -136,3 +136,25 @@ export async function rehearsalBackup(sub:string,id:string,body:Record<string,un
   });
   return {saved:false,url:"https://"+hostname+path+"?"+buildQueryString(signed.query??{}),headers};
 }
+
+// Proxy callers are given audio bytes, never a private bucket object URL or key.
+// Bounded to stay well below the Lambda synchronous base64 response limit.
+export const SHARE_MAX_RANGE=4*1024*1024;
+export async function readPrivateAudioRange(sub:string,id:string,bytes:number,mimeType:string,start:number,end:number) {
+  const spec=validateBackup(id,{kind:"audio",bytes,mimeType,verifyOnly:true});
+  if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<start||end>=bytes||end-start+1>SHARE_MAX_RANGE)
+    throw new RequestError(416,"Invalid audio range.");
+  const {hostname,signer}=rehearsalOrigin(),path="/"+recordingObjectKey(sub,id,spec);
+  const request=await signer.sign(new HttpRequest({method:"GET",protocol:"https:",hostname,path,headers:{host:hostname,range:`bytes=${start}-${end}`}}));
+  const response=await fetch("https://"+hostname+path,{method:"GET",headers:request.headers,redirect:"error",signal:AbortSignal.timeout(15000)});
+  const expected=end-start+1;
+  if(response.status!==206||response.headers.get("content-type")!==mimeType||
+    response.headers.get("content-range")!==`bytes ${start}-${end}/${bytes}`||
+    response.headers.get("content-length")!==String(expected)){
+      await response.body?.cancel();
+      throw new RequestError(404,"This shared take is unavailable.");
+  }
+  const buffer=Buffer.from(await response.arrayBuffer());
+  if(buffer.length!==expected)throw new RequestError(404,"This shared take is unavailable.");
+  return buffer;
+}

@@ -1,5 +1,5 @@
 import {createHash} from "node:crypto";
-import {PutCommand,QueryCommand} from "@aws-sdk/lib-dynamodb";
+import {GetCommand,PutCommand,QueryCommand} from "@aws-sdk/lib-dynamodb";
 import {ddb,TABLE} from "./ddb";
 import {rehearsalBackup,validateBackup,verifiedActivitySize} from "./rehearsal-backup";
 import {RequestError} from "./security";
@@ -57,4 +57,11 @@ export async function listRehearsalReceipts(sub:string, cursor?:string) {
     })),
     ...(result.LastEvaluatedKey?{cursor:result.LastEvaluatedKey.sk}:{}),
   };
+}
+
+export async function readOwnedRehearsalReceipt(sub:string,id:string){
+  if(!groupPattern.test(id))throw new RequestError(400,"Invalid take identifier.");
+  const result=await ddb.send(new GetCommand({TableName:TABLE,Key:{pk:pkFor(sub),sk:id.toLowerCase()},ConsistentRead:true}));
+  if(!result.Item)throw new RequestError(404,"That take is not available in your private reports.");
+  return result.Item;
 }

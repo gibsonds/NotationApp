@@ -9,6 +9,7 @@ import { appendChunk, appendEvent, chooseRecordingMime, discardBackedUpAudio, el
   type RehearsalEvent, type RehearsalMarker, type RehearsalPerformControls, type RehearsalSession } from "@/lib/rehearsal-recording";
 import {readPerformRehearsalSection} from "@/lib/rehearsal-chart-jump";
 import {watchRehearsalPeaks} from "@/lib/rehearsal-peaks";
+import RehearsalShare from "@/components/RehearsalShare";
 import RehearsalReview from "@/components/RehearsalReview";
 import { backupRehearsal, listSyncedRehearsals, loadCombinedReview, REHEARSAL_CLOUD_ENABLED } from "@/lib/rehearsal-cloud";
 
@@ -389,7 +390,8 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   const localRows=owner?sessions.filter(s=>s.owner===owner):[];
   const syncedRows=owner&&catalog?.owner===owner?catalog.rows:[];
   const localIds=new Set(localRows.map(s=>s.id));
-  const rows=[...localRows,...syncedRows.filter(s=>!localIds.has(s.id))].sort((a,b)=>b.startedAt-a.startedAt);
+  const syncedIds=new Set(syncedRows.map(s=>s.id));
+  const rows=[...localRows.map(s=>syncedIds.has(s.id)&&!s.reportSynced?{...s,reportSynced:true}:s),...syncedRows.filter(s=>!localIds.has(s.id))].sort((a,b)=>b.startedAt-a.startedAt);
   const groups = new Map<string,RehearsalSession[]>();
   for (const row of rows) {
     const key = row.rehearsalId ?? row.id;
@@ -407,6 +409,8 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
     setOpen(false);
   };
   const showReview=review&&review.session.owner===owner&&phase==="idle";
+  const shareTakes=showReview&&!review.combined?(groups.get(review.session.rehearsalId??review.session.id)??[]).filter(s=>s.reportSynced&&s.bytes>0&&s.state!=="recording"):[];
+
   return (<>
     {showReview&&<RehearsalReview key={review.session.id+":"+review.atMs} session={review.session} initialMs={review.atMs} combined={review.combined}
       onRemoveLocal={review.session.syncedEventsBytes?undefined:async()=>{
@@ -417,6 +421,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
         setReview(value=>value?.session.id===s.id?{...value,session:{...value.session,chunks:0,localAudioRemoved:true}}:value);
         await refresh(s.owner);
       }}
+      sharing={shareTakes.length>0&&shareTakes.length<=8?<RehearsalShare takes={shareTakes}/>:undefined}
       takeNavigation={siblingTakes.length>1?<nav aria-label="Full rehearsal takes" className="flex flex-wrap gap-2">
         {siblingTakes.map((take,i)=><button type="button" key={take.id} aria-current={take.id===review.session.id?"true":undefined}
           className={control+(take.id===review.session.id?" bg-blue-700 text-white":" border text-blue-700")}
