@@ -88,3 +88,29 @@ it("does not treat receipt wall time as the length of the shareable media",async
   expect(grant.takes[0]).toEqual({id,bytes:receipt.bytes,mimeType:receipt.mimeType});
   expect(grant.cues).toEqual(input.cues);
 });
+
+it("projects only bounded published waveform levels and explicitly shared cue categories",async()=>{
+  const {token,granted}=await generate();
+  const wave={bucketMs:12000,audioDurationMs:5512701,peaks:[0,-1,255],privateSourceId:"do not emit"};
+  granted.takes[0].waveform=wave;
+  granted.cues=[{take:0,ms:6,label:"Spoken: More drive",kind:"spoken",privateChart:"never publish"}];
+  const out=await redeemRehearsalShare({share:"open",token},"127.0.0.1");
+  expect(out).toEqual({report:{title:input.title,expiresAt:granted.ttl*1000,
+    cues:[{take:0,ms:6,label:"Spoken: More drive",kind:"spoken"}],
+    takes:[{bytes:receipt.bytes,mimeType:receipt.mimeType,waveform:{bucketMs:12000,audioDurationMs:5512701,peaks:[0,-1,255]}}]}});
+  for(const invalid of [{...wave,peaks:Array(513).fill(1)},{...wave,peaks:[1.2,0]},{...wave,peaks:[256]},{...wave,bucketMs:0}]){
+    granted.takes[0].waveform=invalid;
+    const out=await redeemRehearsalShare({share:"open",token},"127.0.0.1");
+    expect(JSON.stringify(out)).not.toContain("waveform");
+  }
+  expect(mock.range).not.toHaveBeenCalled();
+});
+
+it("allows an owner to explicitly publish recording-only aggregate values without storing unapproved fields", async()=>{
+  const wave={take:0,bucketMs:12500,audioDurationMs:5512701,peaks:[0,255]};
+  await expect(manageRehearsalShare("alice",{...input,waveforms:[wave],confirmed:false})).rejects.toThrow("confirm");
+  await expect(manageRehearsalShare("alice",{...input,waveforms:[{...wave,samples:[100,24]}]})).rejects.toThrow("Invalid share waveform");
+  await expect(manageRehearsalShare("alice",{...input,waveforms:[wave]})).resolves.toMatchObject({active:true});
+  const grant=mock.ddb.mock.calls.at(-1)![0].input.TransactItems[0].Put.Item;
+  expect(grant.takes[0].waveform).toEqual({bucketMs:12500,audioDurationMs:5512701,peaks:[0,255]});
+});

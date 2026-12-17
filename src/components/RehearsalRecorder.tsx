@@ -9,6 +9,7 @@ import { appendChunk, appendEvent, chooseRecordingMime, discardBackedUpAudio, el
   type RehearsalEvent, type RehearsalMarker, type RehearsalPerformControls, type RehearsalSession } from "@/lib/rehearsal-recording";
 import {readPerformRehearsalSection} from "@/lib/rehearsal-chart-jump";
 import {watchRehearsalPeaks} from "@/lib/rehearsal-peaks";
+import {shareWaveform} from "@/lib/shared-rehearsal-report";
 import RehearsalShare from "@/components/RehearsalShare";
 import RehearsalReview from "@/components/RehearsalReview";
 import { backupRehearsal, listSyncedRehearsals, loadCombinedReview, REHEARSAL_CLOUD_ENABLED } from "@/lib/rehearsal-cloud";
@@ -421,7 +422,11 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
         setReview(value=>value?.session.id===s.id?{...value,session:{...value.session,chunks:0,localAudioRemoved:true}}:value);
         await refresh(s.owner);
       }}
-      sharing={shareTakes.length>0&&shareTakes.length<=8?<RehearsalShare takes={shareTakes}/>:undefined}
+      sharing={shareTakes.length>0&&shareTakes.length<=8?(duration,peaks)=>{
+        const take=shareTakes.findIndex(s=>s.id===review.session.id);
+        const aggregate=take>=0&&peaks?shareWaveform(peaks,duration):undefined;
+        return <RehearsalShare takes={shareTakes} waveform={aggregate?{take,...aggregate}:undefined}/>;
+      }:undefined}
       takeNavigation={siblingTakes.length>1?<nav aria-label="Full rehearsal takes" className="flex flex-wrap gap-2">
         {siblingTakes.map((take,i)=><button type="button" key={take.id} aria-current={take.id===review.session.id?"true":undefined}
           className={control+(take.id===review.session.id?" bg-blue-700 text-white":" border text-blue-700")}

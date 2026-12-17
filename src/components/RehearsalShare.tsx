@@ -1,10 +1,12 @@
 "use client";
 import {useState} from "react";
 import {browserRequestHeaders,COOKIE_SESSIONS,getAccessToken,getSnapshot} from "@/lib/auth";
+import {cueDisplay,sharedCueLabels,type SharedCueKind,type SharedWaveform} from "@/lib/shared-rehearsal-report";
 import {reviewTime} from "@/lib/rehearsal-review";
 import type {RehearsalSession} from "@/lib/rehearsal-recording";
 
-type Cue={take:number;ms:number;label:string};
+type Cue={take:number;ms:number;label:string;kind:SharedCueKind};
+type WaveChoice=SharedWaveform&{take:number};
 function parseCues(input:string,takes:RehearsalSession[]):Cue[]{
   const rows=input.split("\n").map(s=>s.trim()).filter(Boolean);
   if(rows.length>40)throw new Error("Add up to 40 timestamps.");
@@ -13,13 +15,13 @@ function parseCues(input:string,takes:RehearsalSession[]):Cue[]{
     if(!match||Number(match[3])>59)throw new Error("Line "+(i+1)+": use take | minutes:seconds | label.");
     const take=Number(match[1])-1,ms=(Number(match[2])*60+Number(match[3]))*1000,label=match[4].trim();
     if(!takes[take]||ms>86_400_000)throw new Error("Line "+(i+1)+": choose a valid timestamp and take.");
-    return {take,ms,label};
+    return {take,ms,...cueDisplay(label)};
   });
 }
 const button="min-h-11 rounded-md border px-3 text-sm font-medium text-blue-800 disabled:opacity-50";
 const API=process.env.NEXT_PUBLIC_API_BASE??"";
 const BASE=process.env.NEXT_PUBLIC_BASE_PATH??"";
-export default function RehearsalShare({takes}:{takes:RehearsalSession[]}){
+export default function RehearsalShare({takes,waveform}:{takes:RehearsalSession[];waveform?:WaveChoice}){
   const first=takes[0];
   const [open,setOpen]=useState(false),[busy,setBusy]=useState(false),[confirmed,setConfirmed]=useState(false);
   const [error,setError]=useState(""),[message,setMessage]=useState("");
@@ -27,6 +29,8 @@ export default function RehearsalShare({takes}:{takes:RehearsalSession[]}){
   const [title,setTitle]=useState("Rehearsal · "+new Date(first.startedAt).toLocaleDateString());
   const [days,setDays]=useState(3),[links,setLinks]=useState(""),[cues,setCues]=useState("");
   const [preview,setPreview]=useState<Cue[]>();
+  const [includeWaveform,setIncludeWaveform]=useState(false);
+  const [previewWaveform,setPreviewWaveform]=useState<WaveChoice>();
   const request=async (mode:"status"|"create"|"revoke",c:Cue[]=[] )=>{
     const assertOwner=()=>{
       const auth=getSnapshot();
@@ -39,7 +43,7 @@ export default function RehearsalShare({takes}:{takes:RehearsalSession[]}){
     const response=await fetch(API+"/rehearsals/share-owner/backup",{method:"POST",cache:"no-store",signal:AbortSignal.timeout(20000),
       headers:{"content-type":"application/json",...(COOKIE_SESSIONS?browserRequestHeaders():{authorization:"Bearer "+token})},
       body:JSON.stringify({share:mode,group:first.rehearsalId??first.id,...(mode==="create"?{
-        title,days,takeIds:takes.map(t=>t.id),cues:c,confirmed,
+        title,days,takeIds:takes.map(t=>t.id),cues:c,confirmed,...(previewWaveform?{waveforms:[previewWaveform]}:{}),
       }:{})}),
     });
     assertOwner();
@@ -76,17 +80,20 @@ export default function RehearsalShare({takes}:{takes:RehearsalSession[]}){
         <div className="flex flex-wrap gap-3"><label className="text-sm">Title <input className="block border px-2 py-2" value={title} onChange={e=>setTitle(e.target.value)} maxLength={100}/></label>
         <label className="text-sm">Expires in <select className="block border px-2 py-2" value={days} onChange={e=>setDays(Number(e.target.value))}><option value={1}>1 day</option><option value={3}>3 days</option><option value={7}>7 days</option></select></label></div>
         <label className="block text-sm">Timestamps to share (optional; use the audio player’s time)
-          <textarea className="mt-1 block w-full border p-2" value={cues} onChange={e=>setCues(e.target.value)} placeholder="1 | 8:35 | Chorus and ending" maxLength={8000} rows={3}/>
+          <textarea className="mt-1 block w-full border p-2" value={cues} onChange={e=>setCues(e.target.value)} placeholder="1 | 8:35 | Pick: Chorus and ending" maxLength={8000} rows={3}/>
         </label>
+        <p className="text-xs text-slate-600">Prefix a label with Chart:, Spoken:, or Pick: to place it in the matching section.</p>
+        {waveform&&<label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={includeWaveform} onChange={e=>setIncludeWaveform(e.target.checked)}/> Include recorded waveform for Take {waveform.take+1}</label>}
         <button className={button} disabled={busy||!title.trim()} onClick={()=>{
-          setError("");try{setPreview(parseCues(cues,takes));setConfirmed(false);}
+          setError("");try{setPreview(parseCues(cues,takes));setPreviewWaveform(includeWaveform?waveform:undefined);setConfirmed(false);}
           catch(e){setError(e instanceof Error?e.message:"Check the timestamps.");}
         }}>Preview shared report</button>
       </>}
       {preview&&<div className="space-y-2 rounded-md border p-3">
         <p className="font-medium">{title.trim()}</p>
         <p className="text-sm">{takes.length} full {takes.length===1?"take":"takes"} · {days} {days===1?"day":"days"}</p>
-        {preview.map((c,i)=><p className="text-sm" key={i}>Take {c.take+1} · {reviewTime(c.ms)} · {c.label}</p>)}
+        {previewWaveform&&<p className="text-sm">Includes the recorded waveform for Take {previewWaveform.take+1}.</p>}
+        {preview.map((c,i)=><p className="text-sm" key={i}>{sharedCueLabels[c.kind]} · Take {c.take+1} · {reviewTime(c.ms)} · {c.label}</p>)}
         <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I’m allowed to share this full audio with anyone I give the link to.</label>
         <button className={button} disabled={busy||!confirmed} onClick={()=>void action("create")}>{expiresAt?"Replace active link":"Create expiring link"}</button>
         <button className={button} disabled={busy} onClick={()=>setPreview(undefined)}>Back to edit</button>

@@ -14,8 +14,19 @@ const ttlDays=new Set([1,3,7]);
 const MAX_TAKES=8;
 // Receipts contain wall-clock times, not the decoded media duration.
 const MAX_CUE_MS=86_400_000;
-type Take={id:string;bytes:number;mimeType:string};
-type Cue={take:number;ms:number;label:string};
+type Waveform={bucketMs:number;peaks:number[];audioDurationMs:number};
+type CueKind="chart"|"spoken"|"pick";
+type Take={id:string;bytes:number;mimeType:string;waveform?:Waveform};
+type Cue={take:number;ms:number;label:string;kind?:CueKind};
+const kinds=new Set(["chart","spoken","pick"]);
+function publicWaveform(raw:unknown):Waveform|undefined{
+  if(!raw||typeof raw!=="object")return;
+  const {bucketMs,peaks,audioDurationMs}=raw as Record<string,unknown>;
+  if(typeof bucketMs!=="number"||!Number.isSafeInteger(bucketMs)||bucketMs<1||bucketMs>MAX_CUE_MS||
+     typeof audioDurationMs!=="number"||!Number.isSafeInteger(audioDurationMs)||audioDurationMs<1||audioDurationMs>MAX_CUE_MS||
+     !Array.isArray(peaks)||!peaks.length||peaks.length>512||!peaks.every(n=>typeof n==="number"&&Number.isSafeInteger(n)&&n>=-1&&n<=255))return;
+  return {bucketMs,peaks,audioDurationMs};
+}
 type Grant={sub:string;group:string;ttl:number;title:string;takes:Take[];cues:Cue[]};
 const unavailable=()=>new RequestError(404,"This link expired, was revoked, or is unavailable.");
 function getGroup(value:unknown){
@@ -39,7 +50,7 @@ export async function manageRehearsalShare(sub:string,body:Record<string,unknown
     const {Item}=await ddb.send(new GetCommand({TableName:TABLE,Key:key,ConsistentRead:true}));
     return Item&&Item.ttl*1000>Date.now()?{active:true,expiresAt:Item.ttl*1000}:{active:false};
   }
-  if(mode!=="create"||Object.keys(body).some(k=>!["share","group","title","days","takeIds","cues","confirmed"].includes(k))||
+  if(mode!=="create"||Object.keys(body).some(k=>!["share","group","title","days","takeIds","cues","waveforms","confirmed"].includes(k))||
     body.confirmed!==true||typeof body.days!=="number"||!ttlDays.has(body.days)||
     !Array.isArray(body.takeIds)||body.takeIds.length<1||body.takeIds.length>MAX_TAKES||
     !Array.isArray(body.cues)||body.cues.length>40)throw new RequestError(400,"Choose takes and confirm who can listen.");
@@ -52,15 +63,26 @@ export async function manageRehearsalShare(sub:string,body:Record<string,unknown
     const spec=validateBackup(ids[i],{kind:"audio",bytes:take.bytes,mimeType:take.mimeType});
     return {id:ids[i],bytes:spec.bytes,mimeType:spec.mimeType};
   });
+  if(body.waveforms!==undefined&&(!Array.isArray(body.waveforms)||body.waveforms.length>takes.length))
+    throw new RequestError(400,"Invalid share waveform list.");
+  const waves=new Map<number,Waveform>();
+  for(const w of (body.waveforms??[]) as Array<Record<string,unknown>>){
+    if(!w||typeof w!=="object"||Array.isArray(w)||Object.keys(w).some(k=>!["take","bucketMs","peaks","audioDurationMs"].includes(k))||
+       typeof w.take!=="number"||!Number.isSafeInteger(w.take)||w.take<0||w.take>=takes.length||waves.has(w.take))
+      throw new RequestError(400,"Invalid share waveform.");
+    const waveform=publicWaveform(w);
+    if(!waveform)throw new RequestError(400,"Invalid share waveform.");
+    waves.set(w.take,waveform);
+  }
   const cues:Cue[]=body.cues.map(c=>{
-    if(!c||typeof c!=="object"||Array.isArray(c)||Object.keys(c).some(k=>!["take","ms","label"].includes(k))||
-       !Number.isSafeInteger(c.take)||!Number.isSafeInteger(c.ms)||c.take<0||c.take>=takes.length||c.ms<0||c.ms>MAX_CUE_MS)
+    if(!c||typeof c!=="object"||Array.isArray(c)||Object.keys(c).some(k=>!["take","ms","label","kind"].includes(k))||
+       !Number.isSafeInteger(c.take)||!Number.isSafeInteger(c.ms)||c.take<0||c.take>=takes.length||c.ms<0||c.ms>MAX_CUE_MS||(c.kind!==undefined&&!kinds.has(c.kind)))
         throw new RequestError(400,"Choose a valid timestamp and take.");
-    return {take:c.take,ms:c.ms,label:label(c.label,160)};
+    return {take:c.take,ms:c.ms,label:label(c.label,160),...(c.kind?{kind:c.kind}:{})};
   });
   const token=randomBytes(32).toString("base64url"),digest=hash(token);
   const ttl=Math.floor(Date.now()/1000)+body.days*86400;
-  const report:Grant={sub,group,ttl,title,takes,cues};
+  const report:Grant={sub,group,ttl,title,takes:takes.map((t,i)=>({...t,...(waves.has(i)?{waveform:waves.get(i)}:{})})),cues};
   await ddb.send(new TransactWriteCommand({TransactItems:[
     {Put:{TableName:TABLE,Item:{...grantKey(digest),...report},ConditionExpression:"attribute_not_exists(pk)"}},
     {Put:{TableName:TABLE,Item:{...key,digest,ttl}}},
@@ -87,8 +109,12 @@ export async function redeemRehearsalShare(body:Record<string,unknown>,sourceIp:
   const {row,digest}=await activeGrant(body.token);
   if(mode==="open"){
     await limitOperation("SHARE_LINK:"+digest,"report",75,3600);
-    return {report:{title:row.title,expiresAt:row.ttl*1000,cues:row.cues,
-      takes:row.takes.map(({bytes,mimeType})=>({bytes,mimeType}))}};
+    return {report:{title:row.title,expiresAt:row.ttl*1000,
+      cues:row.cues.map(({take,ms,label,kind})=>({take,ms,label,...(kind&&kinds.has(kind)?{kind}:{})})),
+      takes:row.takes.map(({bytes,mimeType,waveform})=>{
+        const aggregate=publicWaveform(waveform);
+        return {bytes,mimeType,...(aggregate?{waveform:aggregate}:{})};
+      })}};
   }
   const {take,start,end}=body;
   if(typeof take!=="number"||!Number.isSafeInteger(take)||take<0||take>=row.takes.length||
