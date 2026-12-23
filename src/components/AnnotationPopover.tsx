@@ -42,6 +42,7 @@ export default function AnnotationPopover({
   const text = drafts[kind] ?? "";
   const format = ANNOTATION_FORMATS[kind];
   const parsed = useMemo(() => parseAnnotationContent(kind, text, timeSignature), [kind, text, timeSignature]);
+  const wideChordPreview = parsed.content?.kind === "chord" && parsed.content.shapes.length > 1;
   const [color, setColor] = useState<Color>(initial?.color ?? "yellow");
   const [visibility, setVisibility] = useState<Visibility>(initial?.visibility ?? "shared");
   const [label, setLabel] = useState(initial?.label ?? "");
@@ -104,11 +105,11 @@ export default function AnnotationPopover({
 
       {/* Popover */}
       <div
-        className="absolute z-50 bg-white text-gray-900 rounded-xl shadow-2xl border border-gray-200 w-[340px] max-w-[92vw] max-h-[82dvh] overflow-y-auto"
+        className={`absolute z-50 bg-white text-gray-900 rounded-xl shadow-2xl border border-gray-200 ${wideChordPreview ? "w-[440px]" : "w-[340px]"} max-w-[92vw] max-h-[82dvh] overflow-y-auto`}
         role="dialog"
         aria-label={initial ? "Edit annotation" : "Add annotation"}
         style={{
-          left: `clamp(min(170px, 46vw), ${leftPct}%, calc(100% - min(170px, 46vw)))`,
+          left: `clamp(min(${wideChordPreview ? 220 : 170}px, 46vw), ${leftPct}%, calc(100% - min(${wideChordPreview ? 220 : 170}px, 46vw)))`,
           top: `${topPct}%`,
           transform: above
             ? "translate(-50%, calc(-100% - 16px))"
@@ -190,7 +191,7 @@ export default function AnnotationPopover({
             className={`w-full ${kind === "tab" ? "font-mono whitespace-pre" : ""} text-base text-gray-900 placeholder-gray-400 border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none`}
           />
           {kind !== "text" && text.trim() && (
-            parsed.content ? <div className="max-h-24 overflow-auto rounded border border-gray-200 px-2 py-1">
+            parsed.content ? <div className={`${wideChordPreview ? "max-h-48" : "max-h-24"} overflow-auto rounded border border-gray-200 px-2 py-1`}>
               <AnnotationContent content={parsed.content} />
             </div> : <p className="text-xs text-red-700" role="status">{parsed.error}</p>
           )}
