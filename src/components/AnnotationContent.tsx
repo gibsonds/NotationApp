@@ -1,5 +1,5 @@
 import RiffTabStaff from "./RiffTabStaff";
-import type { AnnotationContent as Content } from "@/lib/annotation-content";
+import type { AnnotationContent as Content, ChordShape } from "@/lib/annotation-content";
 
 export default function AnnotationContent({ content }: { content: Content }) {
   if (content.kind === "text") return <span className="leading-tight line-clamp-2">{content.text}</span>;
@@ -18,13 +18,24 @@ export default function AnnotationContent({ content }: { content: Content }) {
       ))}
     </div>
   );
-  const { name, frets, firstFret, fretCount } = content;
-  const depth = 12;
   return (
-    <div className="flex flex-col items-center">
+    <div className="flex flex-wrap items-start justify-center gap-1" aria-label="Chord diagrams">
+      {content.shapes.map((shape, i) => (
+        <ChordDiagram key={i} shape={shape} multiple={content.shapes.length > 1} />
+      ))}
+    </div>
+  );
+}
+
+function ChordDiagram({ shape, multiple }: { shape: ChordShape; multiple: boolean }) {
+  const { name, frets, firstFret, fretCount } = shape;
+  const depth = 12;
+  const width = multiple ? 110 : 126;
+  return (
+    <div className="flex shrink-0 flex-col items-center max-w-full">
       {name && <span className="text-xs font-semibold">{name}</span>}
-      <svg aria-label={`Chord diagram ${name} ${frets.join(" ")}`} role="img" width="126"
-        height={26 + fretCount * depth} viewBox={`0 0 126 ${26 + fretCount * depth}`}>
+      <svg aria-label={`Chord diagram ${name ? name + " " : ""}${frets.join(" ")}`} role="img" width={width}
+        height={(26 + fretCount * depth) * width / 126} className="max-w-full h-auto" viewBox={`0 0 126 ${26 + fretCount * depth}`}>
         {firstFret > 1 && <text x="21" y="24" textAnchor="end" fill="currentColor" fontSize="9">{firstFret}fr</text>}
         {Array.from({ length: fretCount + 1 }, (_, i) => (
           <line key={i} x1="28" x2="108" y1={16 + depth * i} y2={16 + depth * i}

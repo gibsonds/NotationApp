@@ -235,6 +235,7 @@ export default function AnnotationLayer() {
         const cls = COLOR_CLASSES[ann.color] ?? COLOR_CLASSES.yellow;
         const content = parseAnnotationContent(ann.kind ?? "text", ann.text, score.timeSignature).content;
         const isTab = content?.kind === "tab";
+        const multipleChords = content?.kind === "chord" && content.shapes.length > 1;
         // Visual offset while a drag is in progress for THIS bubble. The
         // anchor on the model doesn't change until pointer-up; we just
         // shift the bubble in screen space so the user sees it follow
@@ -261,7 +262,7 @@ export default function AnnotationLayer() {
             onPointerUp={(e) => handleBubblePointerUp(e, ann)}
           >
             <div
-              className={`relative rounded-lg border px-2.5 py-1.5 text-xs shadow-md cursor-pointer ${isTab ? "w-max max-w-[min(280px,80vw)]" : "max-w-[180px]"} min-w-[44px] min-h-[36px] flex flex-col justify-center ${cls.bg} ${cls.border} ${cls.text}`}
+              className={`relative rounded-lg border px-2.5 py-1.5 text-xs shadow-md cursor-pointer ${isTab ? "w-max max-w-[min(280px,80vw)]" : multipleChords ? "w-max max-w-[min(440px,80vw)]" : "max-w-[180px]"} min-w-[44px] min-h-[36px] flex flex-col justify-center ${cls.bg} ${cls.border} ${cls.text}`}
               title={ann.text}
             >
               {ann.label && (

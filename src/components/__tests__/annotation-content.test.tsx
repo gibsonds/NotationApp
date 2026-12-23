@@ -76,3 +76,22 @@ it("does not replace an existing text note when editing is canceled", async () =
   await click("Cancel");
   expect(useScoreStore.getState().score!.annotations[0].text).toBe("Original");
 });
+
+it("previews, saves and reopens all three diagrams of a personal annotation", async () => {
+  const text = "xx7799 xx7777 xx5557";
+  await place();
+  await format("chord", text);
+  await click("Personal");
+  const expected = ["Chord diagram x x 7 7 9 9", "Chord diagram x x 7 7 7 7", "Chord diagram x x 5 5 5 7"];
+  const labels = (element: Element) => [...element.querySelectorAll('svg[role="img"]')].map((svg) => svg.getAttribute("aria-label"));
+  expect(labels(container.querySelector('[role="dialog"]')!)).toEqual(expected);
+  await click("Add");
+  const bubble = container.querySelector("[data-annotation-bubble]")!;
+  expect(labels(bubble)).toEqual(expected);
+  expect(useScoreStore.getState().score!.annotations[0]).toMatchObject({ text, kind: "chord", visibility: "personal" });
+  await act(async () => bubble.dispatchEvent(new PointerEvent("pointerup", { bubbles: true })));
+  expect(labels(container.querySelector('[role="dialog"]')!)).toEqual(expected);
+  expect(container.querySelector("textarea")!.value).toBe(text);
+  await click("Save");
+  expect(labels(container.querySelector("[data-annotation-bubble]")!)).toEqual(expected);
+});
