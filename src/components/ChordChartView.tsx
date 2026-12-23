@@ -1926,8 +1926,8 @@ export default function ChordChartView({ score, performMode = false, performColu
     ["--print-section-gap" as never]: `${printSectionGap}pt`,
   };
 
-  // In perform mode, the parent (PerformView) owns scrolling — drop the
-  // inner overflow-auto and h-full so its scrollBy() actually moves content.
+  // The parent owns vertical scrolling in both Edit and Perform so the
+  // sibling annotation layer shares this chart's content coordinates.
   // chord-chart-perform tightens section gaps in the perform CSS layer.
   // Riffs indexed by section, then by line, so each SectionBlock gets an O(1)
   // lookup instead of scanning the whole riff list per line.
@@ -1950,7 +1950,7 @@ export default function ChordChartView({ score, performMode = false, performColu
   const performColsClass = performMode && performColumns === 2 ? "perform-cols-2" : "";
   const wrapperClass = performMode
     ? `${printClass} chord-chart-perform ${performColsClass} w-full bg-[#0f0f1f] text-gray-100 px-6 pt-2 pb-4 font-sans`
-    : `${printClass} w-full h-full overflow-auto bg-[#0f0f1f] text-gray-100 p-8 font-sans`;
+    : `${printClass} w-full bg-[#0f0f1f] text-gray-100 p-8 font-sans`;
 
   return (
     <div

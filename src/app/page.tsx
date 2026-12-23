@@ -1235,7 +1235,11 @@ export default function Home() {
         <div className="flex-1 overflow-auto print-full bg-[#f8f9fa]">
           {score ? (
             score.sections && score.sections.length > 0 ? (
-              <div className="score-container h-full relative">
+              // Edit and Perform must scroll the entire chart and annotation
+              // layer together. A viewport-height wrapper around a separately
+              // scrolling ChordChartView makes bubbles stay over the screen
+              // while lyrics move underneath them.
+              <div className="score-container min-h-full relative bg-[#0f0f1f]" data-edit-chart-content>
                 <ChordChartView score={score} />
                 <AnnotationLayer />
               </div>
