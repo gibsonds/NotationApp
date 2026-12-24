@@ -8,6 +8,7 @@ import { appendChunk, appendEvent, chooseRecordingMime, discardBackedUpAudio, el
   MAX_REHEARSAL_BYTES, putSession, readAudio, readEventLog, recordingExtension,
   type RehearsalEvent, type RehearsalMarker, type RehearsalPerformControls, type RehearsalSession } from "@/lib/rehearsal-recording";
 import {readPerformRehearsalSection} from "@/lib/rehearsal-chart-jump";
+import {captureChannelText,CHUNK_INTERVAL_MS,createCaptureHealth} from "@/lib/rehearsal-capture-health";
 import {watchRehearsalPeaks} from "@/lib/rehearsal-peaks";
 import {getSongs} from "@/lib/song-bank";
 import {getSets} from "@/lib/song-sets";
@@ -25,8 +26,8 @@ type Phase="idle"|"starting"|"recording"|"paused"|"stopping";
 type EventData=Omit<RehearsalEvent,"sessionId"|"seq"|"elapsedMs"|"wallTime">;
 interface Active {
   session:RehearsalSession; recorder:MediaRecorder; stream:MediaStream;
-  origin:number; pausedAt:number|null; outsideChart:boolean; chartContext:boolean; queue:Promise<void>; seq:number; failure:string;
-  cleanup:()=>void; log:(event:EventData)=>Promise<boolean>;
+  origin:number; pausedAt:number|null; outsideChart:boolean; chartContext:boolean; stopRequested:boolean; queue:Promise<void>; seq:number; failure:string;
+  health:ReturnType<typeof createCaptureHealth>; cleanup:()=>void; log:(event:EventData)=>Promise<boolean>;
 }
 const audioElapsed=(a:Active)=>Math.max(0,(a.pausedAt??performance.now())-a.origin);
 const control="min-h-11 rounded-lg px-3 text-sm font-medium focus-visible:ring-2 focus-visible:ring-blue-500";
@@ -66,6 +67,11 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   const [phase,setPhase]=useState<Phase>("idle");
   const [outsideChart,setOutsideChart]=useState(false);
   const [elapsed,setElapsed]=useState(0);
+  const [captureWarning,setCaptureWarning]=useState("");
+  const [captureFailed,setCaptureFailed]=useState(false);
+  const [channelWarning,setChannelWarning]=useState("");
+  const [channelInfo,setChannelInfo]=useState("");
+  const [channelSignal,setChannelSignal]=useState("");
   const [currentRehearsal,setCurrentRehearsal]=useState<{owner:string;id:string}|null>(null);
   const continuingId=currentRehearsal?.owner===owner?currentRehearsal?.id:undefined;
   const [error,setError]=useState("");
@@ -178,6 +184,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   const stop=useCallback(() => {
     const a=active.current;
     if (!a || a.recorder.state==="inactive") return;
+    a.stopRequested=true;
     if(mounted.current) setPhase("stopping");
     a.log({kind:"stop"});
     try {a.recorder.stop();} catch(e) {
@@ -190,11 +197,11 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
     if(!a||currentOwner()!==a.session.owner)return;
     try {
       if(a.recorder.state==="recording"){
-        a.recorder.pause();
+        a.recorder.pause();a.health.pause(performance.now());setCaptureWarning("");setChannelWarning("");setChannelSignal("Paused");
         a.pausedAt=performance.now();
         setElapsed(audioElapsed(a));setPhase("paused");
       } else if(a.recorder.state==="paused" && a.pausedAt!==null){
-        a.recorder.resume();
+        a.recorder.resume();a.health.resume(performance.now());
         a.origin+=performance.now()-a.pausedAt;
         a.pausedAt=null;
         // The player might have moved to a different chart while paused.
@@ -300,12 +307,16 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
     const inputId=input?.id??"";
     const plannedSet=rehearsalId?sessions.find(s=>s.owner===account&&s.rehearsalId===rehearsalId&&s.plannedSet)?.plannedSet:selectedPlan;
     starting.current=true;
-    setPhase("starting");setOutsideChart(false);setError("");setNotice("");setElapsed(0);
+    setPhase("starting");setOutsideChart(false);setError("");setNotice("");setElapsed(0);setCaptureWarning("");setChannelWarning("");setChannelInfo("");setChannelSignal("");setCaptureFailed(false);
     let stream:MediaStream|undefined;
     let created:RehearsalSession|undefined;
     try {
       stream=await navigator.mediaDevices.getUserMedia(rehearsalAudioConstraints(inputId));
-      const received=stream.getAudioTracks?.()[0]?.getSettings?.().deviceId;
+      const track=stream.getAudioTracks?.()[0];
+      const settings=track?.getSettings?.();
+      const reported=Number.isInteger(settings?.channelCount)&&settings!.channelCount!>0?settings!.channelCount:undefined;
+      const received=settings?.deviceId;
+      const health=createCaptureHealth(reported,performance.now());
       if(inputId&&received&&received!==inputId)throw new Error("The browser did not use the selected microphone. Reconnect it or choose System default.");
       if(!mounted.current || currentOwner()!==account) throw new Error("Account changed; recording cancelled.");
       const mime=chooseRecordingMime(m=>MediaRecorder.isTypeSupported(m));
@@ -313,18 +324,18 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
       const baseMime=recorder.mimeType.split(";")[0] || mime?.split(";")[0] || "audio/webm";
       const session:RehearsalSession={id:crypto.randomUUID(),owner:account,rehearsalId:rehearsalId??crypto.randomUUID(),startedAt:Date.now(),mimeType:baseMime,
         bitrate:recorder.audioBitsPerSecond||160000,state:"recording",bytes:0,chunks:0,
-        autoBackup:false,...(plannedSet?{plannedSet}:{})};
+        autoBackup:false,captureHealth:health.snapshot(),...(plannedSet?{plannedSet}:{})};
       await putSession(session);created=session;
       if(!mounted.current || currentOwner()!==account) throw new Error("Account changed; recording cancelled.");
-      const a:Active={session,recorder,stream,origin:performance.now(),pausedAt:null,outsideChart:false,chartContext:!standaloneMode||logActivity,queue:Promise.resolve(),seq:0,failure:"",
-        cleanup:()=>{},log:async()=>false};
+      const a:Active={session,recorder,stream,origin:performance.now(),pausedAt:null,outsideChart:false,chartContext:!standaloneMode||logActivity,stopRequested:false,queue:Promise.resolve(),seq:0,failure:"",
+        health,cleanup:()=>{},log:async()=>false};
       active.current=a;
       let peaks:ReturnType<typeof watchRehearsalPeaks>;
       let logFailed=false, lastScroll=-Infinity;
-      const fail=(message:string)=>{a.failure=message;if(mounted.current)setError(message);stop();};
+      const fail=(message:string)=>{a.failure=message;if(mounted.current){setError(message);setCaptureFailed(true);}stop();};
       a.log=(event)=>{
         // Tapped cues are intentional even when passive chart activity is off.
-        const explicit=event.kind==="marker"||event.kind==="outside-chart"||event.kind==="back-in-charts";
+        const explicit=event.kind==="marker"||event.kind==="outside-chart"||event.kind==="back-in-charts"||event.kind==="visibility";
         if ((!logActivity&&!explicit&&event.kind!=="stop")||(a.pausedAt!==null&&event.kind!=="stop")||
             (a.outsideChart&&(event.kind==="chart"||event.kind==="scroll")))return Promise.resolve(false);
         const row:RehearsalEvent={...event,sessionId:session.id,seq:a.seq++,elapsedMs:Math.round(audioElapsed(a)),wallTime:Date.now()};
@@ -343,15 +354,16 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
       recorder.ondataavailable=(event)=>{
         if(!event.data.size)return;
         const blob=event.data;
+        const capturedAt=audioElapsed(a);health.received(performance.now(),capturedAt);
         a.queue=a.queue.then(async()=>{
           if(a.session.bytes+blob.size>MAX_REHEARSAL_BYTES) {
             fail("512 MiB recording limit reached. Earlier audio is retained; export and start a new session.");
             return;
           }
           // Snapshot metadata and commit it atomically with this chunk.
-          const next={...a.session,bytes:a.session.bytes+blob.size,chunks:a.session.chunks+1,waveformPeaks:peaks?.snapshot()};
+          const next={...a.session,captureHealth:{...health.snapshot(),lastCommittedMs:Math.round(capturedAt)},bytes:a.session.bytes+blob.size,chunks:a.session.chunks+1,waveformPeaks:peaks?.snapshot()};
           await appendChunk(next,a.session.chunks,blob);
-          a.session=next;
+          a.session=next;health.committed(performance.now(),capturedAt);
         }).catch(e=>fail("Local audio write failed: "+errorText(e)+". Earlier chunks may be recoverable."));
       };
       const unsubscribe=useScoreStore.subscribe((s,previous)=>{
@@ -365,7 +377,16 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
           if(active.current===a)wake=lock;else await lock.release();
         }catch{/* Recording stays available; wake lock is best effort. */}
       };
-      const visibility=()=>{a.log({kind:"visibility",hidden:document.hidden});if(!document.hidden)void requestWake();};
+      const checkHealth=()=>{
+        if(active.current!==a||recorder.state!=="recording")return;
+        const result=health.check(performance.now(),!!track?.muted,!!peaks);
+        if(mounted.current){setCaptureWarning(result.warning);setChannelWarning(result.channelWarning);setChannelSignal(result.signal);}
+        if(result.fatal&&!a.failure){
+          fail(result.warning+" Saved audio is partial; start a new take after checking the input.");
+        }
+      };
+      const visibility=()=>{health.visibility(performance.now(),document.hidden);a.log({kind:"visibility",hidden:document.hidden});checkHealth();if(!document.hidden)void requestWake();};
+      const healthTimer=window.setInterval(checkHealth,1000);
       const scroll=(event:Event)=>{
         const target=event.target;
         if(!(target instanceof HTMLElement)||performance.now()-lastScroll<2000)return;
@@ -377,30 +398,36 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
         const section=performScroll?readPerformRehearsalSection(target):undefined;
         a.log({...chartEvent(),...section,kind:"scroll",position:Math.round(Math.max(target.scrollTop,target.scrollLeft))});
       };
-      const ended=()=>{if(recorder.state!=="inactive"){a.failure="Microphone disconnected or interrupted.";stop();}};
+      const ended=()=>{if(recorder.state!=="inactive")fail("Microphone disconnected or interrupted. Saved audio may be partial.");};
       document.addEventListener("visibilitychange",visibility);
       document.addEventListener("scroll",scroll,true);
-      stream.getTracks().forEach(t=>t.addEventListener("ended",ended));
+      stream.getTracks().forEach(t=>{t.addEventListener("ended",ended);t.addEventListener("mute",checkHealth);t.addEventListener("unmute",checkHealth);});
       a.cleanup=()=>{
-        peaks?.stop();
+        peaks?.stop();window.clearInterval(healthTimer);
         unsubscribe();
         document.removeEventListener("visibilitychange",visibility);
         document.removeEventListener("scroll",scroll,true);
-        a.stream.getTracks().forEach(t=>{t.removeEventListener("ended",ended);t.stop();});
+        a.stream.getTracks().forEach(t=>{t.removeEventListener("ended",ended);t.removeEventListener("mute",checkHealth);t.removeEventListener("unmute",checkHealth);t.stop();});
         if(wake)void wake.release().catch(()=>{});
       };
       recorder.onerror=()=>fail("Recorder reported an error. Earlier saved audio is retained.");
       recorder.onstop=()=>{
+        if(!a.stopRequested&&!a.failure) {
+          a.failure="The browser stopped audio capture unexpectedly. Saved audio may be partial.";
+          void a.log({kind:"stop"});
+          if(mounted.current)setError(a.failure);
+        }
         a.cleanup();
         if(mounted.current)setPhase("stopping");
         void (async()=>{
           await a.queue;
-          const saved:RehearsalSession={...a.session,waveformPeaks:peaks?.snapshot(),endedAt:Date.now(),state:a.failure?"interrupted":"complete",error:a.failure||(logFailed?"Activity log incomplete":undefined)};
+          const saved:RehearsalSession={...a.session,captureHealth:health.snapshot(),waveformPeaks:peaks?.snapshot(),endedAt:Date.now(),state:a.failure?"interrupted":"complete",error:a.failure||(logFailed?"Activity log incomplete":undefined)};
           try {
             await putSession(saved);
             if(mounted.current&&currentOwner()===account) {
               if(saved.bytes && saved.rehearsalId)setCurrentRehearsal({owner:account,id:saved.rehearsalId});
-              setNotice(saved.bytes?"Take saved on this device. Back up now when you’re on Wi-Fi.":"No audio data was captured.");
+              setCaptureWarning("");setChannelWarning("");setCaptureFailed(saved.state==="interrupted");
+              setNotice(saved.bytes?saved.state==="interrupted"?"Partial take saved on this device. Check the microphone and start another take.":"Take saved on this device. Back up now when you’re on Wi-Fi.":"No audio data was captured.");
               setOpen(true);
             }
           }catch(e){if(mounted.current)setError("Could not finalize recording: "+errorText(e));}
@@ -411,9 +438,11 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
           }
         })();
       };
-      recorder.start(5000);
+      recorder.start(CHUNK_INTERVAL_MS);
       a.origin=performance.now();
-      peaks=watchRehearsalPeaks(a.stream,()=>a.recorder.state==="recording"?audioElapsed(a):null);
+      health.resume(a.origin);health.visibility(a.origin,document.hidden);
+      peaks=watchRehearsalPeaks(a.stream,()=>a.recorder.state==="recording"?audioElapsed(a):null,(at,channels)=>health.meter(performance.now(),at,channels));
+      setChannelInfo(captureChannelText(reported));
       a.log(chartEvent());
       setConsent(false);setPhase("recording");setOpen(false);
       void requestWake();
@@ -489,6 +518,13 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
       </nav>:undefined}
       close={()=>{setReview(null);setOpen(true);}} onOpen={enterReview}
       onJump={(atMs)=>{setReview(null);setOpen(false);setResumeReview({...review,atMs});}}/>}
+    <div className="print-hide pointer-events-none fixed z-[65] top-[calc(3rem+env(safe-area-inset-top))] left-[max(0.75rem,env(safe-area-inset-left))] flex max-w-[min(22rem,calc(100vw-2rem))] flex-col items-start">
+      {!activeNow&&captureFailed&&!open&&<div role="alert" className="mb-2 rounded-lg bg-amber-100 border-2 border-amber-600 px-3 py-2 text-sm font-semibold text-amber-950">Recording interrupted · check saved take</div>}
+      {activeNow&&(captureWarning||channelWarning)&&<div role="alert" className="mb-2 max-w-[min(22rem,calc(100vw-2rem))] rounded-lg border-2 border-amber-600 bg-amber-100 px-3 py-2 text-sm font-semibold text-amber-950 shadow-lg">
+        {captureWarning&&<div>{captureWarning}</div>}{channelWarning&&<div>{channelWarning}</div>}
+      </div>}
+      {activeNow&&!open&&channelInfo&&<p className="mb-1 max-w-[min(22rem,calc(100vw-2rem))] rounded bg-gray-900 px-2 py-1 text-xs text-white">{channelInfo} {channelSignal}</p>}
+    </div>
     {/* In Edit, leave the feedback button below this launcher. In Perform,
         leave the one-tap recording controls above it and the pager below. */}
     <div className={`print-hide fixed right-[max(0.75rem,env(safe-area-inset-right))] z-[60] flex flex-col items-end ${performMode
@@ -530,6 +566,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
               onClick={()=>void start(continuingId)}>Start another take in this rehearsal</button>}
             <button className={control+(continuingId?" border":" bg-red-600 text-white")+" w-full disabled:opacity-50"} disabled={!consent||combinedBusy||inputSetup} onClick={()=>void start()}>● {continuingId?"Start a new rehearsal":"Start rehearsal"}</button>
           </>}
+          {activeNow&&<p className="text-xs text-gray-600">{channelInfo} {channelSignal}</p>}
           {activeNow&&<div className="flex flex-wrap gap-2"><button className={control+" bg-gray-100"} disabled={phase==="stopping"} onClick={togglePause}>{phase==="paused"?"Resume":"Pause"}</button><button className={control+" bg-red-600 text-white"} disabled={phase==="stopping"} onClick={stop}>Stop &amp; save</button><button className={control+" bg-gray-100"} disabled={phase!=="recording"} onClick={()=>void mark().then(saved=>{if(saved)setNotice("Spot marked.");})}>Mark this spot</button><button className={control+" bg-gray-100"} disabled={phase!=="recording"} aria-pressed={outsideChart} onClick={toggleOutsideChart}>{outsideChart?"Back in Charts":"Using outside chart"}</button></div>}
           {combinedBusy&&<p role="status" className="text-sm">Opening private rehearsal report…</p>}
           {recentCombined&&owner&&phase==="idle"&&<button className={control+" border border-gray-200 text-blue-700"} disabled={combinedBusy} onClick={()=>void openCombined(owner,recentCombined)}>Open combined rehearsal report</button>}
@@ -551,6 +588,9 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
               }}>Continue this rehearsal</button>}
               {takes.map((s,i)=><div key={s.id} className="border-t py-1">
                 <div className="text-xs text-gray-600">Take {i+1} · {(s.bytes/1e6).toFixed(1)} MB · {s.state==="recording"?"Unfinished":s.syncedEventsBytes?"Synced report":s.localAudioRemoved?"Device audio removed":"Saved on this device"}{uploading===s.id?" · Uploading…":s.reportSynced?" · Private report ready":s.cloud==="saved"?" · Backed up to S3":" · Not backed up"}</div>
+                {s.state==="interrupted"&&<div className="text-xs font-medium text-amber-800">Partial or interrupted take</div>}
+                {s.captureHealth&&<div className="text-xs text-gray-600">{captureChannelText(s.captureHealth.reportedChannels)} Last saved chunk received at rehearsal clock {elapsedLabel(s.captureHealth.lastCommittedMs??0)} (not measured audio duration).</div>}
+                {s.captureHealth?.channelWarning&&<div className="text-xs text-amber-700">{s.captureHealth.channelWarning}</div>}
                 {s.error&&<div className="text-xs text-amber-700">{s.error}</div>}
                 {s.state==="recording"&&s.id!==active.current?.session.id&&<button className={control+" text-amber-700"} onClick={()=>void recover(s)}>Recover</button>}
                 {s.state!=="recording"&&s.bytes>0&&<div className="flex flex-wrap">
@@ -566,8 +606,8 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
       <div className="flex items-center justify-end gap-2">
         {resumeReview?.session.owner===owner&&phase==="idle"&&<button type="button" className={control+" bg-blue-700 text-white shadow-lg"} onClick={()=>{setReview(resumeReview);setResumeReview(null);}}>Back to rehearsal report</button>}
         <button type="button" aria-label="Rehearsal recorder" aria-expanded={open} aria-controls={open?"rehearsal-recorder-panel":undefined}
-          className={"min-h-11 rounded-full px-4 text-sm font-medium whitespace-nowrap shadow-lg focus-visible:ring-2 focus-visible:ring-blue-500 "+(activeNow?"bg-red-600 text-white":"bg-gray-900 text-white")} onClick={()=>setOpen(v=>!v)}>
-          {activeNow?(phase==="paused"?"Paused ":"● ")+elapsedLabel(elapsed):phase==="starting"?"Starting…":"● Rehearsal"}{uploading?" · Backing up":""}
+          className={"min-h-11 rounded-full px-4 text-sm font-medium whitespace-nowrap shadow-lg focus-visible:ring-2 focus-visible:ring-blue-500 "+(activeNow?(captureWarning?"bg-amber-800 text-white":"bg-red-600 text-white"):"bg-gray-900 text-white")} onClick={()=>setOpen(v=>!v)}>
+          {activeNow?(phase==="paused"?"Paused ":captureWarning?"⚠ Check audio · ":"● Rehearsal clock ")+elapsedLabel(elapsed):phase==="starting"?"Starting…":"● Rehearsal"}{uploading?" · Backing up":""}
         </button>
       </div>
     </div>

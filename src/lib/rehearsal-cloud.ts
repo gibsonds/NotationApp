@@ -1,4 +1,5 @@
 "use client";
+import type {CaptureHealth} from "./rehearsal-capture-health";
 import { AUTH_ENABLED, COOKIE_SESSIONS, browserRequestHeaders, getAccessToken, getSnapshot } from "@/lib/auth";
 import { MAX_REHEARSAL_BYTES, readAudio, readEventLog, putSession, type RehearsalEvent, type RehearsalSession } from "@/lib/rehearsal-recording";
 
@@ -111,8 +112,16 @@ const timelineEvent=z.object({
   position:z.number().optional(),hidden:z.boolean().optional(),
 });
 const waveform=z.object({bucketMs:z.number().int().min(1000).max(86000),peaks:z.array(z.number().min(0).max(1).nullable()).max(3600)});
-const archive=z.object({format:z.literal("charts-rehearsal-v1"),session:z.object({id:combinedReviewId,waveformPeaks:z.unknown().optional(),plannedSet:plannedRehearsalSchema.optional().catch(undefined)}),events:z.array(timelineEvent).max(40000)});
-export async function loadSyncedRehearsalLog(session:RehearsalSession,signal:AbortSignal):Promise<{events:RehearsalEvent[];waveformPeaks?:RehearsalPeaks;plannedSet?:PlannedRehearsal}> {
+const captureHealth=z.object({
+  requestedChannels:z.number().int().min(1).max(32),
+  reportedChannels:z.number().int().min(1).max(32).optional(),
+  lastReceivedMs:z.number().min(0).max(86_400_000).optional(),
+  lastCommittedMs:z.number().min(0).max(86_400_000).optional(),
+  lastMeterMs:z.number().min(0).max(86_400_000).optional(),
+  warning:z.string().max(500).optional(),channelWarning:z.string().max(500).optional(),
+});
+const archive=z.object({format:z.literal("charts-rehearsal-v1"),session:z.object({id:combinedReviewId,waveformPeaks:z.unknown().optional(),captureHealth:captureHealth.optional().catch(undefined),state:z.enum(["recording","complete","interrupted"]).optional().catch(undefined),plannedSet:plannedRehearsalSchema.optional().catch(undefined)}),events:z.array(timelineEvent).max(40000)});
+export async function loadSyncedRehearsalLog(session:RehearsalSession,signal:AbortSignal):Promise<{events:RehearsalEvent[];waveformPeaks?:RehearsalPeaks;plannedSet?:PlannedRehearsal;captureHealth?:CaptureHealth;interrupted?:boolean}> {
   const id=combinedReviewId.parse(session.id).toLowerCase(), bytes=session.syncedEventsBytes;
   if(!bytes||!Number.isSafeInteger(bytes)||bytes<1||bytes>8*1024*1024)throw new Error("Unexpected private rehearsal activity size.");
   const data=await reportRequest(session.owner,id,{takeEvents:true,bytes},signal);
@@ -135,7 +144,7 @@ export async function loadSyncedRehearsalLog(session:RehearsalSession,signal:Abo
   assertOwner(session.owner);
   if(log.session.id.toLowerCase()!==id)throw new Error("The rehearsal activity did not match its take.");
   const peaks=waveform.safeParse(log.session.waveformPeaks);
-  return {events:log.events.filter(e=>e.sessionId.toLowerCase()===id),...(peaks.success?{waveformPeaks:peaks.data}:{}),...(log.session.plannedSet?{plannedSet:log.session.plannedSet}:{})};
+  return {events:log.events.filter(e=>e.sessionId.toLowerCase()===id),...(peaks.success?{waveformPeaks:peaks.data}:{}),...(log.session.plannedSet?{plannedSet:log.session.plannedSet}:{}),...(log.session.captureHealth?{captureHealth:log.session.captureHealth}:{}),...(log.session.state==="interrupted"?{interrupted:true}:{})};
 }
 
 export async function loadCombinedReview(owner:string,id:string,signal:AbortSignal) {
