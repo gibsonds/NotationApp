@@ -6,6 +6,7 @@ import { MAX_REHEARSAL_BYTES, readAudio, readEventLog, putSession, type Rehearsa
 import {z} from "zod";
 import {plannedRehearsalSchema,type PlannedRehearsal} from "./rehearsal-plan";
 import type {RehearsalPeaks} from "./rehearsal-peaks";
+import {MAX_COPY_DURATION_MS,type ListeningCopy} from "./rehearsal-listening-copy";
 import {combinedReviewId,combinedReviewSchema,privateReviewAudioUrl} from "./rehearsal-combined";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "";
@@ -83,6 +84,34 @@ export async function backupRehearsal(session:RehearsalSession, mode: "auto" | "
   assertOwner(session.owner);
   await putSession({...session,cloud:"saved",reportSynced:true});
 }
+/** Publish an owner-selected, time-aligned listening copy via the existing
+ * write-once grants and verified receipt. The UI retains the same new ID
+ * for retries; no write targets an original audio or activity object. */
+export async function backupListeningCopy(copy:ListeningCopy):Promise<void>{
+  const {session,audio,durationMs}=copy;
+  if(!REHEARSAL_CLOUD_ENABLED||session.id!==session.rehearsalId||!combinedReviewId.safeParse(session.id).success||
+     session.state!=="complete"||session.mimeType!=="audio/mp4"||audio.type!==session.mimeType||
+     session.bytes!==audio.size||!audio.size||audio.size>MAX_REHEARSAL_BYTES||
+     !Number.isSafeInteger(durationMs)||durationMs<=0||durationMs>MAX_COPY_DURATION_MS||
+     session.endedAt!==session.startedAt+durationMs)
+    throw new Error("The listening copy is not valid.");
+  assertOwner(session.owner);
+  // A private, minimal activity archive: never copy chart IDs, logs,
+  // private notes, songbooks, or timestamps beyond the new media duration.
+  const {owner:_owner,...metadata}=session;
+  void _owner;
+  const events=new Blob([JSON.stringify({format:"charts-rehearsal-v1",session:metadata,events:[]})],
+    {type:"application/json"});
+  await upload(session,"audio",audio);
+  await upload(session,"events",events);
+  const r=await reportRequest(session.owner,session.id,{
+    reportReceipt:true,bytes:audio.size,mimeType:session.mimeType,
+    startedAt:session.startedAt,endedAt:session.endedAt,rehearsalId:session.id,
+  },AbortSignal.timeout(25000));
+  if(r?.ready!==true)throw new Error("The listening copy was uploaded but its private receipt was not registered. Retry with this file.");
+  assertOwner(session.owner);
+}
+
 const receipt=z.object({
   id:combinedReviewId,rehearsalId:combinedReviewId.optional(),
   startedAt:z.number().int().positive(),endedAt:z.number().int().positive(),

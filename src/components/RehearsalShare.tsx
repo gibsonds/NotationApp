@@ -1,23 +1,13 @@
 "use client";
 import {useState} from "react";
 import {browserRequestHeaders,COOKIE_SESSIONS,getAccessToken,getSnapshot} from "@/lib/auth";
-import {cueDisplay,sharedCueLabels,type SharedCueKind,type SharedWaveform} from "@/lib/shared-rehearsal-report";
+import {parseSharedCues,sharedCueLabels,type SharedCue,type SharedWaveform} from "@/lib/shared-rehearsal-report";
+import ListeningCopyShare from "@/components/ListeningCopyShare";
 import {reviewTime} from "@/lib/rehearsal-review";
 import type {RehearsalSession} from "@/lib/rehearsal-recording";
 
-type Cue={take:number;ms:number;label:string;kind:SharedCueKind};
+type Cue=SharedCue;
 type WaveChoice=SharedWaveform&{take:number};
-function parseCues(input:string,takes:RehearsalSession[]):Cue[]{
-  const rows=input.split("\n").map(s=>s.trim()).filter(Boolean);
-  if(rows.length>40)throw new Error("Add up to 40 timestamps.");
-  return rows.map((line,i)=>{
-    const match=/^(\d+)\s*\|\s*(\d{1,4}):(\d{2})\s*\|\s*(.{1,160})$/.exec(line);
-    if(!match||Number(match[3])>59)throw new Error("Line "+(i+1)+": use take | minutes:seconds | label.");
-    const take=Number(match[1])-1,ms=(Number(match[2])*60+Number(match[3]))*1000,label=match[4].trim();
-    if(!takes[take]||ms>86_400_000)throw new Error("Line "+(i+1)+": choose a valid timestamp and take.");
-    return {take,ms,...cueDisplay(label)};
-  });
-}
 const button="min-h-11 rounded-md border px-3 text-sm font-medium text-blue-800 disabled:opacity-50";
 const API=process.env.NEXT_PUBLIC_API_BASE??"";
 const BASE=process.env.NEXT_PUBLIC_BASE_PATH??"";
@@ -85,7 +75,7 @@ export default function RehearsalShare({takes,waveform}:{takes:RehearsalSession[
         <p className="text-xs text-slate-600">Prefix a label with Chart:, Spoken:, or Pick: to place it in the matching section.</p>
         {waveform&&<label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={includeWaveform} onChange={e=>setIncludeWaveform(e.target.checked)}/> Include recorded waveform for Take {waveform.take+1}</label>}
         <button className={button} disabled={busy||!title.trim()} onClick={()=>{
-          setError("");try{setPreview(parseCues(cues,takes));setPreviewWaveform(includeWaveform?waveform:undefined);setConfirmed(false);}
+          setError("");try{setPreview(parseSharedCues(cues,takes.length));setPreviewWaveform(includeWaveform?waveform:undefined);setConfirmed(false);}
           catch(e){setError(e instanceof Error?e.message:"Check the timestamps.");}
         }}>Preview shared report</button>
       </>}
@@ -98,6 +88,7 @@ export default function RehearsalShare({takes,waveform}:{takes:RehearsalSession[
         <button className={button} disabled={busy||!confirmed} onClick={()=>void action("create")}>{expiresAt?"Replace active link":"Create expiring link"}</button>
         <button className={button} disabled={busy} onClick={()=>setPreview(undefined)}>Back to edit</button>
       </div>}
+      <ListeningCopyShare source={first} waveform={takes.length===1?waveform:undefined}/>
       {message&&<p className="text-sm" role="status">{message}</p>}
       {error&&<p className="text-sm text-amber-800" role="alert">{error}</p>}
     </>}
