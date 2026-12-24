@@ -7,6 +7,7 @@ import {requestRehearsalChartJump} from "@/lib/rehearsal-chart-jump";
 import {confirmedPlays,confirmedSongs,estimatePulse,MAX_TEMPO_SECONDS,rehearsalSectionAt,rehearsalTimeline,reviewTime,type ConfirmedPlay,type ReviewNote} from "@/lib/rehearsal-review";
 
 import type {PlannedRehearsal} from "@/lib/rehearsal-plan";
+import {captureChannelText,captureDurationMismatch,type CaptureHealth} from "@/lib/rehearsal-capture-health";
 import type {RehearsalPeaks} from "@/lib/rehearsal-peaks";
 import type {CombinedReview} from "@/lib/rehearsal-combined";
 import {loadCombinedAudio,loadTakeAudio,loadSyncedRehearsalLog} from "@/lib/rehearsal-cloud";
@@ -37,6 +38,9 @@ export default function RehearsalReview({session,initialMs,combined,takeNavigati
   const [src,setSrc]=useState(""), [events,setEvents]=useState<RehearsalEvent[]>([]);
   const [problem,setProblem]=useState(""), [duration,setDuration]=useState(0);
   const [syncedPeaks,setSyncedPeaks]=useState<RehearsalPeaks>();
+  const [syncedHealth,setSyncedHealth]=useState<CaptureHealth>();
+  const [syncedInterrupted,setSyncedInterrupted]=useState(false);
+  const captureHealth=session.captureHealth??syncedHealth;
   const [syncedPlan,setSyncedPlan]=useState<PlannedRehearsal>();
   const plannedSet=session.plannedSet??syncedPlan;
   const [loadedAudio,setLoadedAudio]=useState<Blob|null>(null);
@@ -106,7 +110,7 @@ export default function RehearsalReview({session,initialMs,combined,takeNavigati
     const logAbort=new AbortController();
     if(session.syncedEventsBytes){
       void loadSyncedRehearsalLog(session,AbortSignal.any([logAbort.signal,AbortSignal.timeout(25000)]))
-        .then(log=>{if(active){setEvents(log.events);setSyncedPeaks(log.waveformPeaks);setSyncedPlan(log.plannedSet);}})
+        .then(log=>{if(active){setEvents(log.events);setSyncedPeaks(log.waveformPeaks);setSyncedPlan(log.plannedSet);setSyncedHealth(log.captureHealth);setSyncedInterrupted(!!log.interrupted);}})
         .catch(()=>{if(active)setProblem("The private activity log couldn’t be loaded. Audio is still available.");});
     }else void readEventLog(session.owner,session.id).then(b=>b.text()).then(json=>{
       if(active&&loadId.current===generation){const log=JSON.parse(json);setEvents(Array.isArray(log.events)?log.events:[]);}
@@ -119,6 +123,7 @@ export default function RehearsalReview({session,initialMs,combined,takeNavigati
   },[session, noteKey,playedKey,combined]);
   const activity=combined?.events??events;
   const stop=activity.filter(e=>e.kind==="stop").at(-1)?.elapsedMs;
+  const mismatch=!combined&&stop!==undefined&&captureDurationMismatch(stop,duration*1000);
   const total=duration>0?duration*1000:combined?.durationMs??stop??Math.max(0,(session.endedAt??session.startedAt)-session.startedAt);
   const timeline=useMemo(()=>rehearsalTimeline(activity,total),[activity,total]);
   const personalPlays=useMemo(()=>confirmedPlays(played?.key===playedKey?played.rows:[],total),[played,playedKey,total]);
@@ -219,6 +224,10 @@ export default function RehearsalReview({session,initialMs,combined,takeNavigati
     </header>
     <main className="mx-auto max-w-6xl space-y-5 px-4 py-5 sm:px-8">
       {takeNavigation}
+      {!combined&&(session.state==="interrupted"||syncedInterrupted||mismatch)&&<p role="alert" className="rounded-lg border border-amber-500 bg-amber-50 p-3 text-amber-950">
+        <strong>Partial or interrupted recording.</strong> {mismatch?`Audio is ${reviewTime(duration*1000)}, while the rehearsal activity clock reached ${reviewTime(stop!)}. Activity timestamps beyond or across a capture gap are not verified listening positions.`:"Capture was interrupted; check the saved audio before relying on it."} {captureHealth?.warning}
+      </p>}
+      {!combined&&captureHealth&&<p className="text-xs text-slate-600">{captureChannelText(captureHealth.reportedChannels)} Last saved chunk received at rehearsal clock {reviewTime(captureHealth.lastCommittedMs??0)} (not measured duration). {captureHealth.channelWarning}</p>}
       {sharing?.(duration*1000,session.waveformPeaks??syncedPeaks)}
       <section aria-label="Songs played and spoken comments" className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
         <h2 className="font-semibold">Songs played</h2>
@@ -248,7 +257,7 @@ export default function RehearsalReview({session,initialMs,combined,takeNavigati
       <section aria-label="Rehearsal playback" className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
         <div className="flex flex-wrap items-baseline justify-between gap-1">
           <h2 className="font-semibold">{new Date(session.startedAt).toLocaleString()}</h2>
-          <p className="text-sm tabular-nums text-slate-600">{reviewTime(timeMs)} / {reviewTime(total)} recorded</p>
+          <p className="text-sm tabular-nums text-slate-600">{reviewTime(timeMs)} / {reviewTime(total)} {duration>0?"audio": "rehearsal clock (audio duration unverified)"}</p>
         </div>
         {problem&&<p role="alert" className="text-sm text-amber-800">{problem}</p>}
         {combined&&<div className="flex flex-wrap items-center gap-2"><span className="text-sm text-slate-600">Two takes · Take B begins at {reviewTime(combined.joinMs)}. The time between takes is not included.</span>

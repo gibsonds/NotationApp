@@ -28,13 +28,13 @@ export function createRehearsalPeaks() {
 
 // The existing stream remains the recorder's only input. The analyser is not
 // connected to the destination (including with a volume of zero).
-export function watchRehearsalPeaks(stream:MediaStream, elapsed:()=>number|null) {
+export function watchRehearsalPeaks(stream:MediaStream, elapsed:()=>number|null,onSample?:(at:number,peaks?:[number,number])=>void) {
   const summary=createRehearsalPeaks();
-  let context:AudioContext|undefined, source:MediaStreamAudioSourceNode|undefined;
+  let context:AudioContext|undefined, source:MediaStreamAudioSourceNode|undefined, splitter:ChannelSplitterNode|undefined;
   let timer:ReturnType<typeof setInterval>|undefined;
   const stop=()=>{
     if(timer!==undefined){clearInterval(timer);timer=undefined;}
-    try {source?.disconnect();} catch { /* optional */ }
+    try {source?.disconnect();splitter?.disconnect();} catch { /* optional */ }
     if(context&&context.state!=="closed")void context.close().catch(()=>{});
   };
   try {
@@ -45,6 +45,19 @@ export function watchRehearsalPeaks(stream:MediaStream, elapsed:()=>number|null)
     analyser.fftSize=2048;
     source.connect(analyser);
     const data=new Float32Array(analyser.fftSize);
+    // Observe exactly the same input supplied to MediaRecorder without
+    // routing it to speakers or modifying the original recording.
+    let channels:AnalyserNode[]|undefined;
+    try {
+      if(stream.getAudioTracks()[0]?.getSettings?.().channelCount===2) {
+        splitter=context.createChannelSplitter(2);source.connect(splitter);
+        channels=Array.from({length:2},(_,index)=>{
+          const meter=context!.createAnalyser();meter.fftSize=2048;
+          splitter!.connect(meter,index);return meter;
+        });
+      }
+    }catch{/* optional diagnostic; combined meter remains available */}
+    const channelData=new Float32Array(2048);
     const sample=()=>{
       try {
         const at=elapsed();
@@ -53,6 +66,12 @@ export function watchRehearsalPeaks(stream:MediaStream, elapsed:()=>number|null)
         let peak=0;
         for(const sample of data)peak=Math.max(peak,Math.abs(sample));
         summary.note(at,peak);
+        const sides=channels?.map(meter=>{
+          meter.getFloatTimeDomainData(channelData);
+          let peak=0;for(const value of channelData)peak=Math.max(peak,Math.abs(value));
+          return peak;
+        });
+        onSample?.(at,sides?.length===2?[sides[0],sides[1]]:undefined);
       }catch{stop();}
     };
     timer=setInterval(sample,250);
