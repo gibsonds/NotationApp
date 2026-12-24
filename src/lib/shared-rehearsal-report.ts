@@ -14,6 +14,20 @@ export function cueDisplay(label:string,kind?:SharedCueKind){
     tag?.startsWith("spoken")||tag==="comment"||tag==="discussion"||tag==="band note"?"spoken":"pick";
   return {kind:(kind??inferred) as SharedCueKind,label:text};
 }
+export type SharedCue={take:number;ms:number;label:string;kind:SharedCueKind};
+export function parseSharedCues(input:string,takeCount:number,durationMs?:number):SharedCue[]{
+  const rows=input.split("\n").map(s=>s.trim()).filter(Boolean);
+  if(rows.length>40)throw new Error("Add up to 40 timestamps.");
+  return rows.map((line,i)=>{
+    const match=/^(\d+)\s*\|\s*(\d{1,4}):(\d{2})\s*\|\s*(.{1,160})$/.exec(line);
+    if(!match||Number(match[3])>59)throw new Error("Line "+(i+1)+": use take | minutes:seconds | label.");
+    const take=Number(match[1])-1,ms=(Number(match[2])*60+Number(match[3]))*1000,label=match[4].trim();
+    if(take<0||take>=takeCount||ms>86_400_000||!label||/[\u0000-\u001f\u007f]/.test(label))
+      throw new Error("Line "+(i+1)+": choose a valid timestamp and take.");
+    if(durationMs!==undefined&&ms>=durationMs)throw new Error("Line "+(i+1)+": timestamp is at or after the listening copy ends.");
+    return {take,ms,...cueDisplay(label)};
+  });
+}
 export type SharedWaveform={bucketMs:number;peaks:number[];audioDurationMs:number};
 /** Collapse recorded audio levels, never samples. Null/unobserved buckets
  * remain distinguishable unless a measured value covers the output bin. */
