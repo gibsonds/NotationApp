@@ -90,3 +90,47 @@ it("reopens an owner-only catalog take and validates its private activity",async
   expect((await loadSyncedRehearsalLog(remote,signal))).toMatchObject({events:[{title:"Set one"}],waveformPeaks:{bucketMs:1000,peaks:[null,1]},plannedSet:{title:"Set one",songs:["Unlinked title","Another song"]}});
   expect(mocks.put).not.toHaveBeenCalled();
 });
+
+it("backs up a separate listening copy via verified write-once grants and a minimal private receipt",async()=>{
+  const {backupListeningCopy}=await import("../rehearsal-cloud");
+  const {makeListeningCopy}=await import("../rehearsal-listening-copy");
+  const derivedId="48215389-88e9-4e2b-aeab-6d16ac87b19b";
+  const copy=makeListeningCopy({...audioTake,reportSynced:true,rehearsalId:take.id,
+    error:"private error",plannedSet:{title:"private title",songs:["private song"]}},
+    derivedId,new Blob(["test"],{type:"audio/mp4"}),1234,"private filename.m4a");
+  const prefix="https://notation-charts-rehearsals-test.s3.us-east-1.amazonaws.com/accounts/"+"a".repeat(64)+"/rehearsals/"+derivedId+"/";
+  const headers={"Content-Type":"audio/mp4","If-None-Match":"*"};
+  fetcher.mockResolvedValueOnce(new Response(JSON.stringify({saved:false,url:prefix+"recording.m4a",headers})))
+    .mockResolvedValueOnce(new Response(null,{status:200}))
+    .mockResolvedValueOnce(new Response(JSON.stringify({saved:true})))
+    .mockResolvedValueOnce(new Response(JSON.stringify({saved:false,url:prefix+"activity.json",headers:{"Content-Type":"application/json","If-None-Match":"*"}})))
+    .mockResolvedValueOnce(new Response(null,{status:200}))
+    .mockResolvedValueOnce(new Response(JSON.stringify({saved:true})))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ready:true})));
+  await backupListeningCopy(copy);
+  expect(fetcher).toHaveBeenCalledTimes(7);
+  expect(fetcher.mock.calls.every(([url])=>String(url).includes(derivedId))).toBe(true);
+  expect(fetcher.mock.calls[1][1]).toMatchObject({method:"PUT",body:copy.audio,credentials:"omit",redirect:"error",headers});
+  const archived=JSON.parse(await fetcher.mock.calls[4][1].body.text());
+  expect(archived.events).toEqual([]);
+  expect(archived.session).toMatchObject({id:derivedId,rehearsalId:derivedId,startedAt:1,endedAt:1235,bytes:4});
+  expect(JSON.stringify(archived)).not.toMatch(/private|account:owner/);
+  expect(JSON.parse(fetcher.mock.calls[6][1].body)).toEqual({
+    reportReceipt:true,bytes:4,mimeType:"audio/mp4",startedAt:1,endedAt:1235,rehearsalId:derivedId,
+  });
+  expect(mocks.put).not.toHaveBeenCalled();
+});
+it("does not upload a processed file if authentication changed or the receipt does not verify",async()=>{
+  const {backupListeningCopy}=await import("../rehearsal-cloud");
+  const {makeListeningCopy}=await import("../rehearsal-listening-copy");
+  const copy=makeListeningCopy({...audioTake,reportSynced:true},
+    "48215389-88e9-4e2b-aeab-6d16ac87b19b",new Blob(["test"],{type:"audio/mp4"}),1234,"copy.m4a");
+  mocks.owner="other";
+  await expect(backupListeningCopy(copy)).rejects.toThrow("owns this rehearsal");
+  expect(fetcher).not.toHaveBeenCalled();
+  mocks.owner="owner";
+  fetcher.mockResolvedValueOnce(new Response(JSON.stringify({saved:true})))
+    .mockResolvedValueOnce(new Response(JSON.stringify({saved:true})))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ready:false})));
+  await expect(backupListeningCopy(copy)).rejects.toThrow("receipt was not registered");
+});
