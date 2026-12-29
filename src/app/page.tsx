@@ -10,6 +10,7 @@ import { loadPlaybackPrefs, savePlaybackPrefs, type PlaybackPrefs } from "@/lib/
 import PromptPanel from "@/components/PromptPanel";
 import PropertiesPanel from "@/components/PropertiesPanel";
 import MenuBar from "@/components/MenuBar";
+import WriterHandoff from "@/components/WriterHandoff";
 import MidiKeyboard from "@/components/MidiKeyboard";
 import LyricEntryBar from "@/components/LyricEntryBar";
 import NoteContextMenu from "@/components/NoteContextMenu";
@@ -1175,6 +1176,7 @@ export default function Home() {
           onSendFeedback={() => setFeedbackOpen(true)}
           onApiKeys={() => setApiKeysOpen(true)}
         />
+        <WriterHandoff ready={!AUTH_ENABLED || (inviteAuth.status === "signed-in" && !!inviteAuth.verifiedAccount)} />
       </div>
 
       <div className="flex flex-1 overflow-hidden print-full">
