@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { useScoreStore } from "@/store/score-store";
 import AccountStatus from "@/components/AccountStatus";
+import { WRITER_PATH } from "@/lib/songwriting-drafts";
 import { scoreToMusicXML } from "@/lib/musicxml";
 import { ScoreSchema } from "@/lib/schema";
 import CloudSaveIndicator from "@/components/CloudSaveIndicator";
@@ -540,6 +541,8 @@ export default function MenuBar({
 
         {onMySongs && <button type="button" onClick={() => { closeMenu(); onMySongs(); }} aria-label="Open My Songs and songbooks"
           className="min-h-11 px-3 text-xs font-medium text-gray-200 hover:bg-white/10 rounded focus:outline-none focus:ring-2 focus:ring-blue-500">My Songs</button>}
+
+        <a href={WRITER_PATH} target="_blank" rel="noopener" className="min-h-11 inline-flex items-center rounded px-3 text-xs font-semibold text-blue-200 hover:bg-white/10 focus:outline-none focus:ring-2 focus:ring-blue-500">Write</a>
 
         {onSets && <button type="button" onClick={() => { closeMenu(); onSets(); }} aria-label="Open Sets"
           className="min-h-11 rounded px-3 text-xs font-semibold text-blue-200 hover:bg-white/10 focus:outline-none focus:ring-2 focus:ring-blue-500">Sets</button>}
