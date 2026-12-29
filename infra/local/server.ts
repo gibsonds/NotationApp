@@ -21,6 +21,7 @@ const ROUTES: Array<{ method: string; template: string }> = [
   { method: "POST", template: "/oauth/exchange" },
   { method: "POST", template: "/oauth/refresh" },
   { method: "GET", template: "/me" },
+  { method: "POST", template: "/rehearsals/{id}/backup" },
   { method: "GET", template: "/invitations/capabilities" },
   { method: "POST", template: "/invitations" },
   { method: "GET", template: "/invitations/{token}" },
@@ -79,7 +80,7 @@ function readBody(req: IncomingMessage): Promise<string> {
 const CORS_HEADERS = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET,PUT,POST,DELETE,OPTIONS",
-  "access-control-allow-headers": "content-type,authorization,x-device-id",
+  "access-control-allow-headers": "content-type,authorization,x-device-id,x-notation-request",
 };
 
 createServer(async (req, res) => {
@@ -106,6 +107,7 @@ createServer(async (req, res) => {
     body: await readBody(req),
     rawPath: url.pathname,
     rawQueryString: url.search.slice(1),
+    requestContext: {http:{sourceIp:req.socket.remoteAddress??"local"}},
   } as unknown as APIGatewayProxyEventV2;
 
   try {
@@ -114,7 +116,7 @@ createServer(async (req, res) => {
       ...(out.headers as Record<string, string>),
       ...CORS_HEADERS,
     });
-    res.end(out.body ?? "");
+    res.end(out.isBase64Encoded?Buffer.from(out.body??"","base64"):out.body??"");
   } catch (err) {
     console.error("[local-server] unhandled", err);
     res.writeHead(500, { "content-type": "application/json", ...CORS_HEADERS });

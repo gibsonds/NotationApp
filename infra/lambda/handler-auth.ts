@@ -15,8 +15,9 @@ import { AuthError, requireUser, type AuthedUser } from "./auth";
 import { createMultiInvite, previewMultiInvite, acceptMultiInvite, claimInviteDelivery, markInviteSent } from './multi-invites';
 import { emailInvitesEnabled, mailConfig, sendInvitation } from './invitation-mail';
 import { normalizeMailbox } from './verified-mailbox';
-import { readCombinedReview, readTakeAudio, readTakeEvents, rehearsalBackup } from "./rehearsal-backup";
-import { listRehearsalReceipts,saveRehearsalReceipt } from "./rehearsal-receipts";
+import { readCombinedReview, readTakeAudio, readTakeEvents } from "./rehearsal-backup";
+import { listRehearsalReceipts,readListeningCopy,saveRehearsalReceipt } from "./rehearsal-receipts";
+import { captureGrant,manualGrant,prepareCapture,retryCapture } from "./rehearsal-capture";
 import {manageRehearsalShare,redeemRehearsalShare} from "./rehearsal-share";
 import { exchangeCode } from "./oauth-broker";
 import { ImportClaimedError, importDevice } from "./import";
@@ -177,6 +178,22 @@ export const handler = async (
           await limitOperation(user.sub,"rehearsal-catalog",60,3600);
           return json(200,await listRehearsalReceipts(user.sub,b.cursor as string|undefined));
         }
+        if("prepareCapture" in b){
+          await limitOperation(user.sub,"rehearsal-prepare",20,86400);
+          return json(200,await prepareCapture(user.sub,need(p.id),b));
+        }
+        if("capture" in b){
+          await limitOperation(user.sub,"rehearsal-backup",40,86400);
+          return json(200,await captureGrant(user.sub,need(p.id),b));
+        }
+        if("retryProcessing" in b){
+          await limitOperation(user.sub,"rehearsal-processing-retry",6,86400);
+          return json(200,await retryCapture(user.sub,need(p.id),b));
+        }
+        if("listeningCopy" in b){
+          await limitOperation(user.sub,"rehearsal-review",60,3600);
+          return json(200,await readListeningCopy(user.sub,need(p.id),b));
+        }
         if("reportReceipt" in b){
           await limitOperation(user.sub,"rehearsal-receipts",40,86400);
           return json(200,await saveRehearsalReceipt(user.sub,need(p.id),b));
@@ -194,7 +211,7 @@ export const handler = async (
           return json(200, await readCombinedReview(user.sub, need(p.id), b));
         }
         await limitOperation(user.sub, "rehearsal-backup", 40, 86400);
-        return json(200, await rehearsalBackup(user.sub, need(p.id), b));
+        return json(200, await manualGrant(user.sub, need(p.id), b));
       }
 
       case "GET /me":

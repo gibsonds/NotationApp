@@ -17,8 +17,8 @@ beforeEach(()=>{
   mock.range.mockReset().mockResolvedValue(Buffer.from("xx"));
   mock.limit.mockReset().mockResolvedValue(undefined);
 });
-async function generate(){
-  const created=await manageRehearsalShare("alice",input);
+async function generate(options:Record<string,unknown>={}){
+  const created=await manageRehearsalShare("alice",{...input,...options});
   if(!("token" in created)||!created.token)throw new Error("Missing test token");
   const writes=mock.ddb.mock.calls[0][0].input.TransactItems;
   const granted=writes[0].Put.Item,active=writes[1].Put.Item;
@@ -30,6 +30,27 @@ async function generate(){
   });
   return {token:created.token,granted,active};
 }
+it("shares only verified copies, with independent revocation, partial labels and measured bounds",async()=>{
+  const waveform={bucketMs:1000,peaks:[80,192,63],audioDurationMs:3000};
+  const listening={...input,listening:true};
+  await expect(manageRehearsalShare("alice",listening)).rejects.toMatchObject({statusCode:409});
+  mock.receipt.mockResolvedValue({...receipt,origin:"capture-v1",processing:{status:"queued"}});
+  await expect(manageRehearsalShare("alice",listening)).rejects.toMatchObject({statusCode:409});
+  mock.receipt.mockResolvedValue({...receipt,origin:"capture-v1",processing:{
+    status:"ready",partial:true,activityMs:4853000,waveform,bytes:100}});
+  await expect(manageRehearsalShare("alice",{...listening,waveforms:[]})).rejects.toMatchObject({statusCode:400});
+  await expect(manageRehearsalShare("alice",{...listening,cues:[{...input.cues[0],ms:3000}]})).rejects.toMatchObject({statusCode:400});
+  expect(mock.ddb).not.toHaveBeenCalled();
+  const {token,active,granted}=await generate({listening:true});
+  expect(active.sk).toBe("listening-v1#"+group);
+  const report=await redeemRehearsalShare({share:"open",token},"127.0.0.1");
+  expect(report).toEqual({report:{title:input.title,expiresAt:granted.ttl*1000,cues:input.cues,
+    takes:[{bytes:100,mimeType:"audio/mp4",partial:true,waveform}]}});
+  await redeemRehearsalShare({share:"audio",token,take:0,start:0,end:1},"127.0.0.1");
+  expect(mock.range).toHaveBeenCalledExactlyOnceWith("alice",id,100,"audio/mp4",0,1,true);
+  await manageRehearsalShare("alice",{share:"revoke",group});
+  expect(mock.ddb.mock.calls.at(-1)![0].input.Key.sk).toBe(group);
+});
 it("requires affirmative permission and only accepts the authenticated owner’s receipt for one rehearsal",async()=>{
   await expect(manageRehearsalShare("alice",{...input,confirmed:false})).rejects.toThrow("confirm");
   await expect(manageRehearsalShare("alice",{...input,sub:"bob"})).rejects.toThrow("confirm");

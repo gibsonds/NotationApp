@@ -28,10 +28,17 @@ export function validateBackup(id:string,b:Record<string,unknown>):BackupSpec {
   if(b.verifyOnly!==undefined&&typeof b.verifyOnly!=="boolean")throw new RequestError(400,"Invalid verification option.");
   return {kind:b.kind,bytes:b.bytes,mimeType:b.mimeType,filename:ext?"recording."+ext:"activity.json",verifyOnly:b.verifyOnly===true};
 }
+export const recordingOwner=(sub:string)=>createHash("sha256").update(sub).digest("hex");
 export function recordingObjectKey(sub:string,id:string,spec:BackupSpec) {
-  return "accounts/"+createHash("sha256").update(sub).digest("hex")+"/rehearsals/"+id.toLowerCase()+"/"+spec.filename;
+  return "accounts/"+recordingOwner(sub)+"/rehearsals/"+id.toLowerCase()+"/"+spec.filename;
 }
-function rehearsalOrigin() {
+export const captureHeader="x-amz-meta-charts-capture";
+export function listeningKey(owner:string,id:string) {
+  if(!/^[a-f0-9]{64}$/.test(owner))throw new RequestError(400,"Invalid account.");
+  validateBackup(id,{kind:"audio",bytes:1,mimeType:"audio/mp4"});
+  return "accounts/"+owner+"/listening/v1/"+id.toLowerCase()+"/recording.m4a";
+}
+export function rehearsalOrigin() {
   const bucket=process.env.REHEARSAL_BUCKET;
   const region=process.env.AWS_REGION??"us-east-1";
   if(!bucket||!/^notation-charts-rehearsals-[a-z0-9-]+$/.test(bucket)||!/^us-[a-z]+-\d+$/.test(region))
@@ -79,12 +86,18 @@ export async function readCombinedReview(sub:string,id:string,body:Record<string
 
 async function backupReadUrl(sub:string,id:string,spec:BackupSpec){
   await rehearsalBackup(sub,id,{kind:spec.kind,bytes:spec.bytes,mimeType:spec.mimeType,verifyOnly:true});
+  return privateReadUrl(recordingObjectKey(sub,id,spec));
+}
+async function privateReadUrl(key:string){
   const {hostname,signer}=rehearsalOrigin();
-  const path="/"+recordingObjectKey(sub,id,spec);
+  const path="/"+key;
   const grant=await signer.presign(new HttpRequest({method:"GET",protocol:"https:",hostname,path,
     query:{"response-cache-control":"private, no-store"},
     headers:{host:hostname,"x-amz-content-sha256":"UNSIGNED-PAYLOAD"}}),{expiresIn:600});
   return "https://"+hostname+path+"?"+buildQueryString(grant.query??{});
+}
+export async function listeningReadUrl(sub:string,id:string) {
+  return {audioUrl:await privateReadUrl(listeningKey(recordingOwner(sub),id))};
 }
 export async function readTakeAudio(sub:string,id:string,body:Record<string,unknown>) {
   const {takeAudio,...fields}=body;
@@ -106,33 +119,48 @@ export async function verifiedActivitySize(sub:string,id:string):Promise<number>
   const head=await signer.sign(new HttpRequest({method:"HEAD",protocol:"https:",hostname,path,headers:{host:hostname}}));
   const result=await fetch("https://"+hostname+path,{method:"HEAD",headers:head.headers,redirect:"error",signal:AbortSignal.timeout(10000)});
   const n=Number(result.headers.get("content-length"));
+  // The untyped receipt route must never adopt a marked registration,
+  // including during a pause in processing or a cohort configuration change.
+  if(result.headers.has(captureHeader))throw new RequestError(409,"This recorder take needs its original registration.");
   if(!result.ok||!Number.isSafeInteger(n)||n<=0||n>MAX_LOG_BYTES||result.headers.get("content-type")!=="application/json")
     throw new RequestError(409,"The private activity backup has not been verified.");
   return n;
 }
 
-export async function rehearsalBackup(sub:string,id:string,body:Record<string,unknown>) {
-  const spec=validateBackup(id,body);
+async function inspectBackup(sub:string,id:string,spec:BackupSpec){
   const {hostname,signer}=rehearsalOrigin();
   const path="/"+recordingObjectKey(sub,id,spec);
   const head=await signer.sign(new HttpRequest({method:"HEAD",protocol:"https:",hostname,path,headers:{host:hostname}}));
   const found=await fetch("https://"+hostname+path,{method:"HEAD",headers:head.headers,redirect:"error",signal:AbortSignal.timeout(10000)});
+  // S3 returns 403 for missing objects when ListBucket is not granted.
+  // All writes still require If-None-Match and a subsequent verification.
+  if(!found.ok&&found.status!==403&&found.status!==404)throw new RequestError(503,"S3 verification unavailable.");
+  return {found,hostname,path,signer};
+}
+
+export async function requireUnusedCapture(sub:string,id:string,spec:BackupSpec){
+  const {found}=await inspectBackup(sub,id,spec);
+  if(found.ok)throw new RequestError(409,"A backup already exists for this take. Original preserved.");
+}
+
+export async function rehearsalBackup(sub:string,id:string,body:Record<string,unknown>,capture?:string) {
+  const spec=validateBackup(id,body);
+  const {found,hostname,path,signer}=await inspectBackup(sub,id,spec);
   if(found.ok) {
-    if(found.headers.get("content-length")!==String(spec.bytes)||found.headers.get("content-type")!==spec.mimeType)
+    if(found.headers.get("content-length")!==String(spec.bytes)||found.headers.get("content-type")!==spec.mimeType||
+      (capture!==undefined&&found.headers.get(captureHeader)!==capture))
       throw new RequestError(409,"A different backup already exists for this rehearsal. Original preserved.");
     return {saved:true};
   }
-  // S3 returns 403 for missing objects when ListBucket is not granted.
-  // Never broaden IAM to ListBucket merely to distinguish that case.
-  if(found.status!==403&&found.status!==404)throw new RequestError(503,"S3 verification unavailable.");
   if(spec.verifyOnly)throw new RequestError(409,"Backup has not been verified.");
-  const headers={"content-type":spec.mimeType,"if-none-match":"*","x-amz-content-sha256":"UNSIGNED-PAYLOAD"};
+  const headers={"content-type":spec.mimeType,"if-none-match":"*","x-amz-content-sha256":"UNSIGNED-PAYLOAD",
+    ...(capture?{[captureHeader]:capture}:{})};
   const signed=await signer.presign(new HttpRequest({
     method:"PUT",protocol:"https:",hostname,path,
     headers:{host:hostname,"content-length":String(spec.bytes),...headers},
   }),{
-    expiresIn:1200,unhoistableHeaders:new Set(["x-amz-content-sha256"]),
-    signableHeaders:new Set(["content-length","content-type","if-none-match","x-amz-content-sha256"]),
+    expiresIn:1200,unhoistableHeaders:new Set(["x-amz-content-sha256",captureHeader]),
+    signableHeaders:new Set(["content-length",...Object.keys(headers)]),
   });
   return {saved:false,url:"https://"+hostname+path+"?"+buildQueryString(signed.query??{}),headers};
 }
@@ -140,11 +168,12 @@ export async function rehearsalBackup(sub:string,id:string,body:Record<string,un
 // Proxy callers are given audio bytes, never a private bucket object URL or key.
 // Bounded to stay well below the Lambda synchronous base64 response limit.
 export const SHARE_MAX_RANGE=4*1024*1024;
-export async function readPrivateAudioRange(sub:string,id:string,bytes:number,mimeType:string,start:number,end:number) {
+export async function readPrivateAudioRange(sub:string,id:string,bytes:number,mimeType:string,start:number,end:number,listening=false) {
   const spec=validateBackup(id,{kind:"audio",bytes,mimeType,verifyOnly:true});
   if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<start||end>=bytes||end-start+1>SHARE_MAX_RANGE)
     throw new RequestError(416,"Invalid audio range.");
-  const {hostname,signer}=rehearsalOrigin(),path="/"+recordingObjectKey(sub,id,spec);
+  const {hostname,signer}=rehearsalOrigin();
+  const path="/"+(listening?listeningKey(recordingOwner(sub),id):recordingObjectKey(sub,id,spec));
   const request=await signer.sign(new HttpRequest({method:"GET",protocol:"https:",hostname,path,headers:{host:hostname,range:`bytes=${start}-${end}`}}));
   const response=await fetch("https://"+hostname+path,{method:"GET",headers:request.headers,redirect:"error",signal:AbortSignal.timeout(15000)});
   const expected=end-start+1;
