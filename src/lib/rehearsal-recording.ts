@@ -3,6 +3,11 @@
 import type {PlannedRehearsal} from "./rehearsal-plan";
 import type {CaptureHealth} from "./rehearsal-capture-health";
 import type {RehearsalPeaks} from "./rehearsal-peaks";
+import type {SharedWaveform} from "./shared-rehearsal-report";
+
+export type RehearsalProcessing=
+  |{status:"queued"|"failed"}
+  |{status:"ready";bytes:number;balance:"centered"|"stereo"|"silent";waveform:SharedWaveform;activityMs:number;partial:boolean};
 
 export type RehearsalState = "recording" | "complete" | "interrupted";
 export interface RehearsalSession {
@@ -25,6 +30,10 @@ export interface RehearsalSession {
   chunks: number;
   cloud?: "pending" | "saved";
   autoBackup: boolean;
+  /** Explicit consent for this new recorder take. Absent on legacy files and all listening copies. */
+  automaticReport?: true;
+  /** Server projection only, never part of an original's activity archive. */
+  processing?: RehearsalProcessing;
   error?: string;
 }
 export interface RehearsalEvent {
@@ -134,8 +143,8 @@ export async function readEventLog(owner:string,id:string): Promise<Blob> {
   const session=await requireSession(owner,id), db=await database();
   const events=await result(db.transaction("events").objectStore("events").getAll(sessionRange(id))) as RehearsalEvent[];
   // Stable backup manifest: cloud state and account ID do not travel with it.
-  const {owner: _owner, cloud: _cloud, ...metadata}=session;
-  void _owner; void _cloud;
+  const {owner:_owner,cloud:_cloud,processing:_processing,reportSynced:_synced,...metadata}=session;
+  void _owner; void _cloud; void _processing; void _synced;
   return new Blob([JSON.stringify({format:"charts-rehearsal-v1",session:metadata,events},null,2)],{type:"application/json"});
 }
 /** Free device audio without deleting the take, its activity, or its cloud object. */

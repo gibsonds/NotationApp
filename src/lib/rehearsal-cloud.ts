@@ -25,26 +25,40 @@ async function grant(session: RehearsalSession, kind: "audio"|"events", blob: Bl
   const response = await fetch(API_BASE + "/rehearsals/" + encodeURIComponent(session.id) + "/backup", {
     method:"POST", cache:"no-store",
     headers: {"content-type":"application/json", ...(COOKIE_SESSIONS ? browserRequestHeaders() : {authorization:"Bearer " + token})},
-    body:JSON.stringify({kind,bytes:blob.size,mimeType:blob.type,verifyOnly}),
+    body:JSON.stringify({kind,bytes:blob.size,mimeType:blob.type,verifyOnly,...(session.automaticReport?{capture:true}:{})}),
     signal:AbortSignal.timeout(20000),
   });
   assertOwner(session.owner);
   if (!response.ok) throw new Error(response.status === 404 || response.status === 503
     ? "Cloud recording backup is not enabled yet. Your local audio is retained."
     : "Cloud backup unavailable (" + response.status + "). Local audio is retained.");
-  return response.json();
+  const data=await response.json();
+  assertOwner(session.owner);
+  if(typeof data?.saved!=="boolean")throw new Error("Invalid backup response. Local audio is retained.");
+  return data;
 }
+const extensions:Record<string,string>={"audio/mp4":"m4a","audio/webm":"webm","audio/ogg":"ogg","audio/wav":"wav",
+  "audio/mpeg":"mp3","audio/aac":"aac","audio/x-m4a":"m4a"};
 async function upload(session:RehearsalSession,kind:"audio"|"events",blob:Blob) {
   const g=await grant(session,kind,blob);
   if (g.saved) return;
   // Only the server-selected private S3 destination, with a short-lived,
   // size-bounded, conditional PUT. Never forward auth cookies to S3.
   const url = new URL(g.url);
-  if (url.protocol !== "https:" || !/^notation-charts-rehearsals-[a-z0-9-]+\.s3\.[a-z0-9-]+\.amazonaws\.com$/.test(url.hostname))
+  const name=kind==="events"?"activity.json":"recording."+extensions[session.mimeType];
+  const path="/rehearsals/"+combinedReviewId.parse(session.id).toLowerCase()+"/"+name;
+  const headers=new Headers(g.headers);
+  const marker=headers.get("x-amz-meta-charts-capture");
+  if (url.protocol !== "https:" || url.username||url.password||url.port||url.hash||
+    !/^notation-charts-rehearsals-[a-z0-9-]+\.s3\.[a-z0-9-]+\.amazonaws\.com$/.test(url.hostname)||
+    !/^\/accounts\/[a-f0-9]{64}\/rehearsals\//.test(url.pathname)||
+    url.pathname.slice("/accounts/".length+64)!==path||!Object.hasOwn(extensions,session.mimeType)||
+    headers.get("if-none-match")!=="*"||headers.get("content-type")!==blob.type||
+    (session.automaticReport?!combinedReviewId.safeParse(marker).success:marker!==null))
     throw new Error("Unexpected rehearsal backup destination.");
   assertOwner(session.owner);
   const res=await fetch(url, {method:"PUT", body:blob, headers:g.headers, credentials:"omit",
-    cache:"no-store", redirect:"error", signal:AbortSignal.timeout(20*60*1000)});
+    cache:"no-store", redirect:"error", referrerPolicy:"no-referrer", signal:AbortSignal.timeout(20*60*1000)});
   if (!res.ok && res.status!==412) throw new Error("S3 upload failed (" + res.status + "). Local audio is retained.");
   const checked=await grant(session,kind,blob,true);
   if (!checked.saved) throw new Error("Cloud backup could not be verified. Local audio is retained.");
@@ -61,14 +75,28 @@ async function reportRequest(owner:string,id:string,body:unknown,signal:AbortSig
   });
   assertOwner(owner);
   if(!response.ok)throw new Error("Private rehearsal report sync is unavailable. Your recording is unchanged.");
-  return response.json();
+  const data=await response.json();
+  assertOwner(owner);
+  return data;
 }
 export async function backupRehearsal(session:RehearsalSession, mode: "auto" | "manual" = "auto"):Promise<void> {
-  if(!REHEARSAL_CLOUD_ENABLED || (mode==="auto" && !session.autoBackup) || session.state==="recording" || session.reportSynced || !session.bytes) return;
+  if(!REHEARSAL_CLOUD_ENABLED || (mode==="auto" && (!session.autoBackup||!session.automaticReport)) ||
+     session.state==="recording" || session.reportSynced || !session.bytes) return;
   assertOwner(session.owner);
+  const id=combinedReviewId.parse(session.id);
+  const details={bytes:session.bytes,mimeType:session.mimeType,startedAt:session.startedAt,
+    endedAt:session.endedAt??session.startedAt,rehearsalId:session.rehearsalId};
   if(session.cloud!=="saved"){
     const events=await readEventLog(session.owner,session.id);
-    await upload(session,"audio",await readAudio(session.owner,session.id));
+    const audio=await readAudio(session.owner,session.id);
+    if(audio.size!==session.bytes||audio.type!==session.mimeType)throw new Error("Saved audio does not match this take.");
+    if(session.automaticReport){
+      if(!session.autoBackup||!session.rehearsalId||session.rehearsalId===session.id||!session.endedAt)
+        throw new Error("Automatic reports require a finalized original take.");
+      const pending=await reportRequest(session.owner,id,{prepareCapture:true,...details,eventsBytes:events.size},AbortSignal.timeout(20000));
+      if(pending?.prepared!==true)throw new Error("Could not register the capture. Local audio is retained.");
+    }
+    await upload(session,"audio",audio);
     await upload(session,"events",events);
     assertOwner(session.owner);
     await putSession({...session,cloud:"saved"});
@@ -76,10 +104,7 @@ export async function backupRehearsal(session:RehearsalSession, mode: "auto" | "
   // Read-only verification will never upload again for a previously backed-up take.
   // Older event logs omit newer local fields; their byte count can differ after local edits.
   // The backend verifies its immutable activity object by MIME and bounded size.
-  const r=await reportRequest(session.owner,combinedReviewId.parse(session.id),{
-    reportReceipt:true,bytes:session.bytes,mimeType:session.mimeType,
-    startedAt:session.startedAt,endedAt:session.endedAt??session.startedAt,rehearsalId:session.rehearsalId,
-  },AbortSignal.timeout(25000));
+  const r=await reportRequest(session.owner,id,{reportReceipt:true,...details},AbortSignal.timeout(25000));
   if(r?.ready!==true)throw new Error("Audio is backed up, but the private report was not registered.");
   assertOwner(session.owner);
   await putSession({...session,cloud:"saved",reportSynced:true});
@@ -89,7 +114,7 @@ export async function backupRehearsal(session:RehearsalSession, mode: "auto" | "
  * for retries; no write targets an original audio or activity object. */
 export async function backupListeningCopy(copy:ListeningCopy):Promise<void>{
   const {session,audio,durationMs}=copy;
-  if(!REHEARSAL_CLOUD_ENABLED||session.id!==session.rehearsalId||!combinedReviewId.safeParse(session.id).success||
+  if(!REHEARSAL_CLOUD_ENABLED||session.automaticReport||session.id!==session.rehearsalId||!combinedReviewId.safeParse(session.id).success||
      session.state!=="complete"||session.mimeType!=="audio/mp4"||audio.type!==session.mimeType||
      session.bytes!==audio.size||!audio.size||audio.size>MAX_REHEARSAL_BYTES||
      !Number.isSafeInteger(durationMs)||durationMs<=0||durationMs>MAX_COPY_DURATION_MS||
@@ -112,26 +137,51 @@ export async function backupListeningCopy(copy:ListeningCopy):Promise<void>{
   assertOwner(session.owner);
 }
 
+const processing=z.discriminatedUnion("status",[
+  z.object({status:z.literal("queued")}),z.object({status:z.literal("failed")}),
+  z.object({status:z.literal("ready"),balance:z.enum(["centered","stereo","silent"]),partial:z.boolean(),
+    bytes:z.number().int().positive().max(MAX_REHEARSAL_BYTES),activityMs:z.number().int().nonnegative().max(MAX_COPY_DURATION_MS),
+    waveform:z.object({audioDurationMs:z.number().int().positive().max(MAX_COPY_DURATION_MS),
+      bucketMs:z.number().int().positive().max(MAX_COPY_DURATION_MS),peaks:z.array(z.number().int().min(0).max(255)).min(1).max(512)})}),
+]);
 const receipt=z.object({
   id:combinedReviewId,rehearsalId:combinedReviewId.optional(),
+  processing:processing.optional().catch(undefined),
   startedAt:z.number().int().positive(),endedAt:z.number().int().positive(),
   bytes:z.number().int().positive().max(MAX_REHEARSAL_BYTES),
   eventsBytes:z.number().int().positive().max(8*1024*1024),
   mimeType:z.enum(["audio/mp4","audio/webm","audio/ogg","audio/wav","audio/mpeg","audio/aac","audio/x-m4a"]),
 });
-const catalog=z.object({reports:z.array(receipt).max(100),cursor:combinedReviewId.optional()});
-export async function listSyncedRehearsals(owner:string,signal:AbortSignal):Promise<RehearsalSession[]> {
+const catalog=z.object({reports:z.array(receipt).max(100),cursor:combinedReviewId.optional(),automaticReports:z.boolean().optional()});
+export async function listSyncedRehearsals(owner:string,signal:AbortSignal,onAvailability?:(enabled:boolean)=>void):Promise<RehearsalSession[]> {
   if(!REHEARSAL_CLOUD_ENABLED)return [];
   const result:RehearsalSession[]=[];
-  let cursor:string|undefined;
+  let cursor:string|undefined,available=false;
   do{
     const page=catalog.parse(await reportRequest(owner,"catalog",{catalog:true,cursor},signal));
+    available=page.automaticReports===true;
     for(const {eventsBytes,...take} of page.reports)result.push({...take,owner,cloud:"saved",reportSynced:true,
       localAudioRemoved:true,syncedEventsBytes:eventsBytes,state:"complete",autoBackup:false,bitrate:0,chunks:0});
     cursor=page.cursor;
   }while(cursor&&!signal.aborted);
   assertOwner(owner);
+  if(!signal.aborted)onAvailability?.(available);
   return result.sort((a,b)=>b.startedAt-a.startedAt);
+}
+export async function retryProcessing(session:RehearsalSession){
+  const data=await reportRequest(session.owner,combinedReviewId.parse(session.id),{retryProcessing:true},AbortSignal.timeout(20000));
+  if(data?.accepted!==true)throw new Error("Processing retry unavailable. Your backup is unchanged.");
+}
+export async function loadListeningCopy(session:RehearsalSession,signal:AbortSignal){
+  const id=combinedReviewId.parse(session.id).toLowerCase(),copy=session.processing;
+  if(copy?.status!=="ready")throw new Error("This listening copy is not ready.");
+  const data=await reportRequest(session.owner,id,{listeningCopy:true},signal);
+  const u=new URL(data.audioUrl);
+  if(u.protocol!=="https:"||u.username||u.password||u.port||u.hash||
+     !/^notation-charts-rehearsals-[a-z0-9-]+\.s3\.[a-z0-9-]+\.amazonaws\.com$/.test(u.hostname)||
+     !new RegExp("^/accounts/[a-f0-9]{64}/listening/v1/"+id+"/recording\\.m4a$").test(u.pathname))
+    throw new Error("Unexpected listening copy location.");
+  return fetchPrivateAudio({...session,bytes:copy.bytes,mimeType:"audio/mp4"},u.href,signal);
 }
 const optionalText=z.string().max(240).optional();
 const timelineEvent=z.object({
@@ -239,6 +289,9 @@ export async function loadTakeAudio(session:RehearsalSession,signal:AbortSignal)
   if(!Number.isSafeInteger(session.bytes)||session.bytes<=0||session.bytes>MAX_REHEARSAL_BYTES)
     throw new Error("This take has an unexpected size. The local copy is unchanged.");
   const url=await loadTakeAudioUrl(session,signal);
+  return fetchPrivateAudio(session,url,signal);
+}
+async function fetchPrivateAudio(session:RehearsalSession,url:string,signal:AbortSignal){
   assertOwner(session.owner);
   const response=await fetch(url,{credentials:"omit",redirect:"error",cache:"no-store",referrerPolicy:"no-referrer",signal});
   assertOwner(session.owner);

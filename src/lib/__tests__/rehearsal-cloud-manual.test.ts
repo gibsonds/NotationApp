@@ -38,6 +38,76 @@ it("does not request a backup for an unfinished or different account's take",asy
 
 const audioTake={...take,cloud:"saved" as const,mimeType:"audio/webm"};
 const grantUrl="https://notation-charts-rehearsals-test.s3.us-east-1.amazonaws.com/accounts/"+"a".repeat(64)+"/rehearsals/"+take.id+"/recording.webm?grant=test";
+const group="72cde1f2-7da5-45ae-a984-e4622bf17a3a";
+const automatic={...take,rehearsalId:group,autoBackup:true,automaticReport:true as const,chunks:1};
+const captureHeaders={"content-type":"audio/webm","if-none-match":"*","x-amz-meta-charts-capture":group};
+const reply=(data:unknown)=>new Response(JSON.stringify(data));
+it("requires explicit capture opt-in even when a legacy take has an old automatic backup flag",async()=>{
+  const {backupRehearsal}=await import("../rehearsal-cloud");
+  await backupRehearsal({...take,autoBackup:true});
+  await backupRehearsal({...automatic,state:"recording"});
+  await expect(backupRehearsal({...automatic,rehearsalId:take.id})).rejects.toThrow("original take");
+  expect(fetcher).not.toHaveBeenCalled();
+});
+it("recovers a dropped event upload by reusing verified audio, then retries a lost receipt alone",async()=>{
+  const {backupRehearsal}=await import("../rehearsal-cloud");
+  const eventGrant={saved:false,url:grantUrl.replace("recording.webm","activity.json"),
+    headers:{...captureHeaders,"content-type":"application/json"}};
+  fetcher.mockResolvedValueOnce(reply({prepared:true}))
+    .mockResolvedValueOnce(reply({saved:false,url:grantUrl,headers:captureHeaders}))
+    .mockResolvedValueOnce(new Response(null,{status:200})).mockResolvedValueOnce(reply({saved:true}))
+    .mockResolvedValueOnce(reply(eventGrant)).mockRejectedValueOnce(new Error("offline"));
+  await expect(backupRehearsal(automatic)).rejects.toThrow("offline");
+  expect(mocks.put).not.toHaveBeenCalled();
+  expect(JSON.parse(fetcher.mock.calls[0][1].body)).toMatchObject({prepareCapture:true,eventsBytes:2,rehearsalId:group});
+  fetcher.mockResolvedValueOnce(reply({prepared:true})).mockResolvedValueOnce(reply({saved:true}))
+    .mockResolvedValueOnce(reply(eventGrant)).mockResolvedValueOnce(new Response(null,{status:412}))
+    .mockResolvedValueOnce(reply({saved:true})).mockResolvedValueOnce(new Response(null,{status:503}));
+  await expect(backupRehearsal(automatic)).rejects.toThrow("sync is unavailable");
+  expect(mocks.put).toHaveBeenCalledExactlyOnceWith({...automatic,cloud:"saved"});
+  fetcher.mockResolvedValueOnce(reply({ready:true}));
+  await backupRehearsal({...automatic,cloud:"saved"},"manual");
+  expect(fetcher).toHaveBeenCalledTimes(13);
+  const writes=fetcher.mock.calls.filter(([,init])=>init.method==="PUT");
+  expect(writes.map(([url])=>String(url))).toEqual([grantUrl,eventGrant.url,eventGrant.url]);
+  expect(fetcher.mock.calls[0][1].body).toBe(fetcher.mock.calls[6][1].body);
+  expect(fetcher.mock.calls[11][1].body).toBe(fetcher.mock.calls[12][1].body);
+  expect(mocks.put).toHaveBeenLastCalledWith({...automatic,cloud:"saved",reportSynced:true});
+});
+it("refuses mismatched paths, unmarked capture grants and unconditional writes",async()=>{
+  const {backupRehearsal}=await import("../rehearsal-cloud");
+  for(const override of [{url:grantUrl.replace("recording.","other/recording.")},
+    {url:grantUrl.replace(take.id,group)},{url:grantUrl.replace("webm","m4a")},
+    {headers:{...captureHeaders,"if-none-match":""}},{headers:{...captureHeaders,"x-amz-meta-charts-capture":""}},
+    {headers:{...captureHeaders,"content-type":"audio/mp4"}}]){
+    fetcher.mockResolvedValueOnce(reply({prepared:true}))
+      .mockResolvedValueOnce(reply({saved:false,url:grantUrl,headers:captureHeaders,...override}));
+    await expect(backupRehearsal(automatic)).rejects.toThrow("destination");
+  }
+  expect(fetcher.mock.calls.every(([,init])=>init.method==="POST")).toBe(true);
+  expect(mocks.put).not.toHaveBeenCalled();
+});
+it("stops after a mid-upload account switch without verifying, registering or marking a different account",async()=>{
+  const {backupRehearsal}=await import("../rehearsal-cloud");
+  fetcher.mockResolvedValueOnce(reply({prepared:true}))
+    .mockResolvedValueOnce(reply({saved:false,url:grantUrl,headers:captureHeaders}))
+    .mockImplementationOnce(async()=>{mocks.owner="other";return new Response(null);});
+  await expect(backupRehearsal(automatic)).rejects.toThrow("owns this rehearsal");
+  expect(fetcher).toHaveBeenCalledTimes(3);expect(mocks.put).not.toHaveBeenCalled();
+});
+it("keeps derived playback on the private listening path and checks the copy's own size",async()=>{
+  const {loadListeningCopy}=await import("../rehearsal-cloud");
+  const copy:RehearsalSession={...automatic,processing:{status:"ready",bytes:3,partial:true,activityMs:50,
+    waveform:{audioDurationMs:10,bucketMs:250,peaks:[20]},balance:"centered"}};
+  const signal=new AbortController().signal;
+  fetcher.mockResolvedValueOnce(reply({audioUrl:grantUrl}));
+  await expect(loadListeningCopy(copy,signal)).rejects.toThrow("location");
+  const url=grantUrl.replace("rehearsals/","listening/v1/").replace("webm","m4a");
+  fetcher.mockResolvedValueOnce(reply({audioUrl:url})).mockResolvedValueOnce(new Response("ab",{
+    headers:{"content-type":"audio/mp4","content-length":"2"}}));
+  await expect(loadListeningCopy(copy,signal)).rejects.toThrow("did not match");
+  expect(fetcher).toHaveBeenLastCalledWith(url,{credentials:"omit",redirect:"error",cache:"no-store",referrerPolicy:"no-referrer",signal});
+});
 it("plays a verified blob without widening CSP or forwarding credentials to S3",async()=>{
   const {loadTakeAudio}=await import("../rehearsal-cloud");
   const signal=new AbortController().signal;
