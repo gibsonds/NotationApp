@@ -15,6 +15,7 @@ import {getSets} from "@/lib/song-sets";
 import {OpenStandaloneRehearsalEvent,rehearsalPlans} from "@/lib/rehearsal-plan";
 import {discoverRehearsalInputs,missingRehearsalInput,rehearsalAudioConstraints,type RehearsalInput} from "@/lib/rehearsal-input";
 import {shareWaveform} from "@/lib/shared-rehearsal-report";
+import {automaticKey} from "@/lib/rehearsal-draft";
 import RehearsalShare from "@/components/RehearsalShare";
 import RehearsalDraft from "@/components/RehearsalDraft";
 import RehearsalReview from "@/components/RehearsalReview";
@@ -95,7 +96,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
         if(request.signal.aborted||currentOwner()!==owner)return;
         setCatalog({owner,rows,automatic});setCatalogStatus({owner,error:false});
         let enabled=false;
-        try{enabled=localStorage.getItem("charts-automatic-reports:"+owner)==="1";}catch{/* default off */}
+        try{enabled=localStorage.getItem(automaticKey(owner))==="1";}catch{/* default off */}
         setPreference(previous=>previous?.owner===owner?previous:{owner,enabled});
       })
       .catch(()=>{if(!request.signal.aborted&&currentOwner()===owner)setCatalogStatus({owner,error:true});});
@@ -199,7 +200,12 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
           setCatalogVersion(v=>v+1);
         }
       }
-    } catch(e) {if(mounted.current&&currentOwner()===account)setSyncProblem({owner:account,id,message:errorText(e)});}
+    } catch(e) {
+      if(mounted.current&&currentOwner()===account){
+        if(!active.current&&!starting.current)setNotice("");
+        setSyncProblem({owner:account,id,message:errorText(e)});
+      }
+    }
     finally {
       uploadingRef.current=false;
       if(mounted.current) setUploading(null);
@@ -623,7 +629,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
               <input type="checkbox" checked={!!automatic} onChange={e=>{
                 if(owner!==currentOwner())return;
                 const enabled=e.target.checked;
-                try{localStorage.setItem("charts-automatic-reports:"+owner,enabled?"1":"0");setPreference({owner,enabled});}
+                try{localStorage.setItem(automaticKey(owner),enabled?"1":"0");setPreference({owner,enabled});}
                 catch{setError("Couldn’t save your backup choice. Check device storage before recording.");}
               }}/> Automatically back up new takes and prepare private reports
             </label>
@@ -656,7 +662,9 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
               {takes.map((s,i)=><div key={s.id} className="border-t py-1">
                 <div className="text-xs text-gray-600">Take {i+1} · {(s.bytes/1e6).toFixed(1)} MB · {s.state==="recording"?"Unfinished":s.syncedEventsBytes?"Synced report":s.localAudioRemoved?"Device audio removed":"Saved on this device"}{uploading===s.id?" · Uploading…":s.reportSynced?s.processing||s.automaticReport?" · Original verified":" · Private report ready":s.cloud==="saved"?" · Backed up to S3":" · Not backed up"}</div>
                 {isPartial(s)&&<div className="text-xs font-medium text-amber-800">Partial or interrupted take</div>}
-                {!s.reportSynced&&syncProblem?.owner===owner&&syncProblem?.id===s.id&&<p role="alert" className="text-sm text-amber-800">{syncProblem.message}</p>}
+                {!s.reportSynced&&syncProblem?.owner===owner&&syncProblem?.id===s.id&&<p role="alert" className="text-sm text-amber-800">
+                  {s.cloud==="saved"?"Audio and activity are backed up. Sync the report without uploading again.":syncProblem.message}
+                </p>}
                 {s.processing&&<p className="text-xs text-gray-700">{s.processing.status==="ready"?
                   "Listening copy ready · "+elapsedLabel(s.processing.waveform.audioDurationMs):
                   s.processing.status==="failed"?"Listening copy failed. Open the report to retry.":"Preparing private listening copy…"}</p>}

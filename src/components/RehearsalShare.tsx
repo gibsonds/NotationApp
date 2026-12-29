@@ -86,7 +86,7 @@ export default function RehearsalShare({takes,waveform,listening=false}:{takes:R
   };
   return <section aria-label={listening?"Share listening draft":"Share rehearsal"} className={listening?"space-y-3":"space-y-3 rounded-xl border border-slate-200 bg-white p-4"}>
     <button className={button} onClick={()=>{setOpen(!open);if(!open){void action("status");if(listening)void loadDrafts();}}} aria-expanded={open}>
-      {open?"Hide sharing":listening?"Review listening draft":"Share rehearsal"}
+      {open?"Hide sharing":listening?"Review listening draft":takes.some(t=>t.processing)?"Share original audio":"Share rehearsal"}
     </button>
     {open&&<>
       <p className="text-sm">Anyone with the link can play {listening?"the selected listening copies":"the recorded audio"} until it expires or you revoke it. Only the timestamps you approve are included. Revoking stops new playback requests, but can’t retrieve audio someone already saved. Creating a link doesn’t send a message.</p>

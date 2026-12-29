@@ -1,4 +1,5 @@
 import {expect,test} from "@playwright/test";
+import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
 
 test.skip(!process.env.NEXT_PUBLIC_OAUTH_CLIENT_ID,"Run with synthetic OAuth environment variables");
@@ -6,7 +7,7 @@ test.skip(!process.env.NEXT_PUBLIC_OAUTH_CLIENT_ID,"Run with synthetic OAuth env
 test("publishes an owner-selected M4A with verified receipt, bounded cues and no original writes",async({page,browserName})=>{
   const source="ef94b924-76fb-4ce9-acdb-1a2edd34cb99";
   const owner="test-user",host="https://notation-charts-rehearsals-fixture.s3.us-east-1.amazonaws.com";
-  const prefix=host+"/accounts/"+"a".repeat(64)+"/rehearsals/";
+  const prefix=host+"/accounts/"+createHash("sha256").update(owner).digest("hex")+"/rehearsals/";
   const fixture=readFileSync("e2e/fixtures/listening-copy-silence.m4a"); // 3s silence only.
   const startedAt=Date.now()-10000;
   const log=JSON.stringify({format:"charts-rehearsal-v1",session:{id:source,waveformPeaks:{bucketMs:1000,peaks:[0.2,0.3,0.1]}},

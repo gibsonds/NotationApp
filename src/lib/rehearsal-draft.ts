@@ -2,7 +2,9 @@ import {rehearsalTimeline,reviewTime} from "./rehearsal-review";
 import {parseSharedCues} from "./shared-rehearsal-report";
 import type {RehearsalSession,RehearsalEvent} from "./rehearsal-recording";
 
-export const draftKey=(s:RehearsalSession)=>"charts-listening-draft:v1:"+s.owner+":"+s.id;
+// Both keys participate in the existing Clear device cleanup.
+export const draftKey=(s:RehearsalSession)=>"notationapp-rehearsal-draft:v1:"+s.owner+":"+s.id;
+export const automaticKey=(owner:string)=>"notationapp-rehearsal-automatic:v1:"+owner;
 const safeLabel=(s:string)=>s.replace(/[\u0000-\u001f\u007f]/g," ").trim().slice(0,148);
 
 // Suggestions are based on observed navigation and explicit marks. A set

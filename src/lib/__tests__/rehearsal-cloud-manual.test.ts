@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { RehearsalSession } from "../rehearsal-recording";
 const mocks=vi.hoisted(()=>({put:vi.fn(),owner:"owner"}));
@@ -37,7 +38,8 @@ it("does not request a backup for an unfinished or different account's take",asy
 });
 
 const audioTake={...take,cloud:"saved" as const,mimeType:"audio/webm"};
-const grantUrl="https://notation-charts-rehearsals-test.s3.us-east-1.amazonaws.com/accounts/"+"a".repeat(64)+"/rehearsals/"+take.id+"/recording.webm?grant=test";
+const accountHash=createHash("sha256").update("owner").digest("hex");
+const grantUrl="https://notation-charts-rehearsals-test.s3.us-east-1.amazonaws.com/accounts/"+accountHash+"/rehearsals/"+take.id+"/recording.webm?grant=test";
 const group="72cde1f2-7da5-45ae-a984-e4622bf17a3a";
 const automatic={...take,rehearsalId:group,autoBackup:true,automaticReport:true as const,chunks:1};
 const captureHeaders={"content-type":"audio/webm","if-none-match":"*","x-amz-meta-charts-capture":group};
@@ -77,6 +79,7 @@ it("recovers a dropped event upload by reusing verified audio, then retries a lo
 it("refuses mismatched paths, unmarked capture grants and unconditional writes",async()=>{
   const {backupRehearsal}=await import("../rehearsal-cloud");
   for(const override of [{url:grantUrl.replace("recording.","other/recording.")},
+    {url:grantUrl.replace(accountHash,"b".repeat(64))},
     {url:grantUrl.replace(take.id,group)},{url:grantUrl.replace("webm","m4a")},
     {headers:{...captureHeaders,"if-none-match":""}},{headers:{...captureHeaders,"x-amz-meta-charts-capture":""}},
     {headers:{...captureHeaders,"content-type":"audio/mp4"}}]){
@@ -103,6 +106,8 @@ it("keeps derived playback on the private listening path and checks the copy's o
   fetcher.mockResolvedValueOnce(reply({audioUrl:grantUrl}));
   await expect(loadListeningCopy(copy,signal)).rejects.toThrow("location");
   const url=grantUrl.replace("rehearsals/","listening/v1/").replace("webm","m4a");
+  fetcher.mockResolvedValueOnce(reply({audioUrl:url.replace(accountHash,"c".repeat(64))}));
+  await expect(loadListeningCopy(copy,signal)).rejects.toThrow("location");
   fetcher.mockResolvedValueOnce(reply({audioUrl:url})).mockResolvedValueOnce(new Response("ab",{
     headers:{"content-type":"audio/mp4","content-length":"2"}}));
   await expect(loadListeningCopy(copy,signal)).rejects.toThrow("did not match");
@@ -168,7 +173,7 @@ it("backs up a separate listening copy via verified write-once grants and a mini
   const copy=makeListeningCopy({...audioTake,reportSynced:true,rehearsalId:take.id,
     error:"private error",plannedSet:{title:"private title",songs:["private song"]}},
     derivedId,new Blob(["test"],{type:"audio/mp4"}),1234,"private filename.m4a");
-  const prefix="https://notation-charts-rehearsals-test.s3.us-east-1.amazonaws.com/accounts/"+"a".repeat(64)+"/rehearsals/"+derivedId+"/";
+  const prefix="https://notation-charts-rehearsals-test.s3.us-east-1.amazonaws.com/accounts/"+accountHash+"/rehearsals/"+derivedId+"/";
   const headers={"Content-Type":"audio/mp4","If-None-Match":"*"};
   fetcher.mockResolvedValueOnce(new Response(JSON.stringify({saved:false,url:prefix+"recording.m4a",headers})))
     .mockResolvedValueOnce(new Response(null,{status:200}))

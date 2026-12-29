@@ -16,6 +16,16 @@ function assertOwner(owner: string) {
   if (auth.status !== "signed-in" || !auth.verifiedAccount || owner !== "account:" + auth.verifiedAccount.sub)
     throw new Error("Sign in to the account that owns this rehearsal before backing it up.");
 }
+// Match the path the server derives from the verified subject. Checking
+// the exact prefix also covers a cookie changing before a tab sees the
+// cross-tab storage event. This value never selects an account on the API.
+async function privatePrefix(owner:string){
+  assertOwner(owner);
+  const subject=new TextEncoder().encode(owner.slice("account:".length));
+  const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",subject));
+  assertOwner(owner);
+  return "/accounts/"+Array.from(digest,b=>b.toString(16).padStart(2,"0")).join("");
+}
 type UploadGrant = { saved: true } | { saved: false; url: string; headers: Record<string,string> };
 async function grant(session: RehearsalSession, kind: "audio"|"events", blob: Blob, verifyOnly = false): Promise<UploadGrant> {
   assertOwner(session.owner);
@@ -46,13 +56,12 @@ async function upload(session:RehearsalSession,kind:"audio"|"events",blob:Blob) 
   // size-bounded, conditional PUT. Never forward auth cookies to S3.
   const url = new URL(g.url);
   const name=kind==="events"?"activity.json":"recording."+extensions[session.mimeType];
-  const path="/rehearsals/"+combinedReviewId.parse(session.id).toLowerCase()+"/"+name;
+  const path=await privatePrefix(session.owner)+"/rehearsals/"+combinedReviewId.parse(session.id).toLowerCase()+"/"+name;
   const headers=new Headers(g.headers);
   const marker=headers.get("x-amz-meta-charts-capture");
   if (url.protocol !== "https:" || url.username||url.password||url.port||url.hash||
     !/^notation-charts-rehearsals-[a-z0-9-]+\.s3\.[a-z0-9-]+\.amazonaws\.com$/.test(url.hostname)||
-    !/^\/accounts\/[a-f0-9]{64}\/rehearsals\//.test(url.pathname)||
-    url.pathname.slice("/accounts/".length+64)!==path||!Object.hasOwn(extensions,session.mimeType)||
+    url.pathname!==path||!Object.hasOwn(extensions,session.mimeType)||
     headers.get("if-none-match")!=="*"||headers.get("content-type")!==blob.type||
     (session.automaticReport?!combinedReviewId.safeParse(marker).success:marker!==null))
     throw new Error("Unexpected rehearsal backup destination.");
@@ -179,7 +188,7 @@ export async function loadListeningCopy(session:RehearsalSession,signal:AbortSig
   const u=new URL(data.audioUrl);
   if(u.protocol!=="https:"||u.username||u.password||u.port||u.hash||
      !/^notation-charts-rehearsals-[a-z0-9-]+\.s3\.[a-z0-9-]+\.amazonaws\.com$/.test(u.hostname)||
-     !new RegExp("^/accounts/[a-f0-9]{64}/listening/v1/"+id+"/recording\\.m4a$").test(u.pathname))
+     u.pathname!==await privatePrefix(session.owner)+"/listening/v1/"+id+"/recording.m4a")
     throw new Error("Unexpected listening copy location.");
   return fetchPrivateAudio({...session,bytes:copy.bytes,mimeType:"audio/mp4"},u.href,signal);
 }
@@ -207,7 +216,7 @@ export async function loadSyncedRehearsalLog(session:RehearsalSession,signal:Abo
   const u=new URL(data.eventsUrl);
   if(u.protocol!=="https:"||u.username||u.password||u.port||u.hash||
      !/^notation-charts-rehearsals-[a-z0-9-]+\.s3\.[a-z0-9-]+\.amazonaws\.com$/.test(u.hostname)||
-     !new RegExp("^/accounts/[a-f0-9]{64}/rehearsals/"+id+"/activity\\.json$").test(u.pathname))
+     u.pathname!==await privatePrefix(session.owner)+"/rehearsals/"+id+"/activity.json")
       throw new Error("Unexpected rehearsal activity location.");
   const response=await fetch(u,{credentials:"omit",redirect:"error",cache:"no-store",referrerPolicy:"no-referrer",signal});
   assertOwner(session.owner);
@@ -278,7 +287,8 @@ async function loadTakeAudioUrl(session:RehearsalSession,signal:AbortSignal):Pro
   const u=new URL(data.audioUrl);
   if(u.protocol!=="https:"||u.username||u.password||u.port||u.hash||
      !/^notation-charts-rehearsals-[a-z0-9-]+\.s3\.[a-z0-9-]+\.amazonaws\.com$/.test(u.hostname)||
-     !new RegExp("^/accounts/[a-f0-9]{64}/rehearsals/"+id+"/recording\\.(m4a|webm|ogg|wav|mp3|aac)$").test(u.pathname))
+     !Object.hasOwn(extensions,session.mimeType)||
+     u.pathname!==await privatePrefix(session.owner)+"/rehearsals/"+id+"/recording."+extensions[session.mimeType])
     throw new Error("Unexpected private audio location.");
   return u.href;
 }

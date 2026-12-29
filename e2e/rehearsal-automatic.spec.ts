@@ -1,4 +1,5 @@
 import {expect,test,type Page} from "@playwright/test";
+import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
 
 const api="http://127.0.0.1:9999";
@@ -6,7 +7,7 @@ test.skip(process.env.NEXT_PUBLIC_API_BASE!==api||!process.env.NEXT_PUBLIC_OAUTH
   "Use the synthetic authenticated Charts server");
 test.use({hasTouch:true});
 const host="https://notation-charts-rehearsals-fixture.s3.us-east-1.amazonaws.com";
-const prefix=host+"/accounts/"+"a".repeat(64)+"/";
+const prefix=host+"/accounts/"+createHash("sha256").update("test-user").digest("hex")+"/";
 const media=readFileSync("e2e/fixtures/listening-copy-silence.m4a");
 const cors={"access-control-allow-origin":"*","access-control-allow-methods":"GET,POST,PUT,OPTIONS",
   "access-control-allow-headers":"*","access-control-expose-headers":"content-length,content-type"};
@@ -91,6 +92,7 @@ test("explicit new capture registers first and recovers an unacknowledged receip
   await panel.getByRole("button",{name:"Mark this spot"}).tap();
   await panel.getByRole("button",{name:"Stop & save"}).tap();
   await expect(panel.getByRole("button",{name:"Sync report (no re-upload)"})).toBeEnabled();
+  await expect(panel.getByText(/Audio and activity are backed up/)).toBeVisible();
   expect(calls).toEqual(["register","audio","verify audio","events","verify events","receipt"]);
   await page.reload();
   await expect.poll(()=>receiptCount).toBe(2);

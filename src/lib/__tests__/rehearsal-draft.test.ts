@@ -1,5 +1,5 @@
 import {expect,it} from "vitest";
-import {draftCues,draftKey,listeningSuggestions} from "../rehearsal-draft";
+import {automaticKey,draftCues,draftKey,listeningSuggestions} from "../rehearsal-draft";
 import type {RehearsalEvent,RehearsalSession} from "../rehearsal-recording";
 
 const take:RehearsalSession={
@@ -29,6 +29,8 @@ it("only suggests observed chart openings and explicit marks inside captured aud
 });
 
 it("preserves edited and intentionally empty timestamps when an earlier take arrives late",()=>{
+  for(const key of [automaticKey(take.owner),draftKey(take)])expect(key).toMatch(/^notationapp-/);
+  expect(automaticKey(take.owner)).not.toBe(automaticKey("account:two"));
   expect(draftKey(take)).not.toBe(draftKey({...take,owner:"account:two"}));
   const text={[late.id]:"",[take.id]:"4:20 | Spoken: Check this section"};
   expect(draftCues([take],text)).toEqual([{take:0,ms:260000,kind:"spoken",label:"Check this section"}]);
