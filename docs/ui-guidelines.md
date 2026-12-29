@@ -13,7 +13,10 @@ designing a new one. Coherence beats novelty.
 1. **Tablet-first.** Every control must work with a finger. Touch targets ≥ 44px.
    No hover-only affordances.
 2. **Keyboard-first for power users.** Esc closes, Enter commits, ⌘⏎ saves.
-   Arrow keys navigate lists when applicable.
+   Arrow keys navigate lists when applicable. Always print supported keyboard
+   shortcuts beside the action label (not only in a tooltip); show ⌘ on Apple
+   platforms and Ctrl elsewhere, and retain a visible touch button when a
+   browser may intercept a shortcut.
 3. **Match what's already there.** Before designing, grep `src/components/` for
    a similar pattern and copy its sizing/colors.
 4. **One primary action per surface.** Filled blue. Everything else is gray or

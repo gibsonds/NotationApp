@@ -73,3 +73,38 @@ describe("writer layout and anchors", () => {
     expect(readWriterPrefs({ getItem: () => "{bad}" })).toEqual({ fontSize: 20, margin: 16 });
   });
 });
+
+import { selectedFreeChord, moveFreeChord } from "../songwriting-drafts";
+
+describe("move an existing chord into a lyric anchor", () => {
+  const text = "Verse 1\n|: Cmaj7   F#m7/B   E♭7 :|\nA little thread of light.";
+  it("selects a single whole token, even at a caret or inside a slash chord", () => {
+    const i = text.indexOf("F#m7/B");
+    expect(selectedFreeChord(text, i + 2, i + 4)).toEqual({ chord: "F#m7/B", start: i, end: i + 6 });
+    expect(selectedFreeChord(text, i + 6)).toEqual({ chord: "F#m7/B", start: i, end: i + 6 });
+    expect(selectedFreeChord(text, i - 1, i + 7)?.chord).toBe("F#m7/B");
+    expect(selectedFreeChord(text, text.indexOf("Cmaj7"), i + 6)).toBeNull();
+    expect(selectedFreeChord(text, text.indexOf("thread"))).toBeNull();
+  });
+  it("moves—not copies—the original chord and retains all other chord columns and lyric characters", () => {
+    const token = selectedFreeChord(text, text.indexOf("F#m7/B"))!;
+    const target = text.indexOf("thread");
+    const result = moveFreeChord(text, token, target)!;
+    const expected = text.replace("F#m7/B", " ".repeat(6)).replace("thread", "[F#m7/B]thread");
+    expect(result.text).toBe(expected);
+    expect(result.caret).toBe(target + 8);
+    expect(result.text.match(/F#m7\/B/g)).toHaveLength(1);
+    expect(parseAnchors(result.text.split("\n")[2]).lyrics).toBe("A little thread of light.");
+    const chart = draftToScore({ ...newDraft(), text: result.text });
+    expect(chart.sections[0].lines[0].chords).toBe("|: Cmaj7            E♭7 :|");
+    expect(chart.sections[0].lines[1]).toEqual({ chords: "         F#m7/B", lyrics: "A little thread of light." });
+  });
+  it("supports target before source, rejects invalid or stale target and source", () => {
+    const original = "A line of text\nG/B   D";
+    const token = selectedFreeChord(original, original.indexOf("G/B"))!;
+    expect(moveFreeChord(original, token, 2)?.text).toBe("A [G/B]line of text\n      D");
+    expect(moveFreeChord(original, token, original.indexOf("D"))).toBeNull();
+    expect(moveFreeChord(original.replace("G/B","A/C#"), token, 2)).toBeNull();
+    expect(moveFreeChord("G\n", { chord: "G", start: 0, end: 1 }, 2)).toBeNull();
+  });
+});

@@ -4,7 +4,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { CHARTS_PATH, WRITER_STORAGE, WRITER_HANDOFF, chartFile, draftTitle,
   draftToScore, lineKind, newDraft, readDraftBook, type Draft, type DraftBook,
   DEFAULT_WRITER_PREFS, WRITER_PREFERENCES, readWriterPrefs, type WriterPrefs,
-  parseAnchors, insertAnchor, detachAnchorLine, anchorIssues, songForm, writerKeyHint, validWriterChord } from "@/lib/songwriting-drafts";
+  parseAnchors, insertAnchor, detachAnchorLine, anchorIssues, songForm, writerKeyHint, validWriterChord, selectedFreeChord, moveFreeChord, type SelectedChord } from "@/lib/songwriting-drafts";
 
 function download(text: string, name: string, type: string) {
   const url = URL.createObjectURL(new Blob([text], { type }));
@@ -56,18 +56,33 @@ export default function WriterPage() {
   const [handoffError, setHandoffError] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
   const selection = useRef(0);
+  const selectionEnd = useRef(0);
+  const [pendingAnchor, setPendingAnchor] = useState<{ draftId: string; text: string; source: SelectedChord } | null>(null);
+  const [moveMessage, setMoveMessage] = useState("");
+  const [appleKeys, setAppleKeys] = useState(true);
+  const modLabel = appleKeys ? "⌘" : "Ctrl+";
+  const anchorShortcut = appleKeys ? "⌘⇧Enter" : "Ctrl+Shift+Enter";
   const [prefs, setPrefs] = useState<WriterPrefs>(DEFAULT_WRITER_PREFS);
   const [showLayout, setShowLayout] = useState(false);
   const [showChord, setShowChord] = useState(false);
   const [chord, setChord] = useState("");
   const [chordMessage, setChordMessage] = useState("");
-  useEffect(() => { setPrefs(readWriterPrefs(localStorage)); }, []);
+  useEffect(() => {
+    setPrefs(readWriterPrefs(localStorage));
+    setAppleKeys(/Mac|iPad|iPhone|iPod/i.test(navigator.platform + " " + navigator.userAgent));
+  }, []);
   const changePref = (key: keyof WriterPrefs, value: number) => {
     const next = { ...prefs, [key]: value };
     setPrefs(next);
     try { localStorage.setItem(WRITER_PREFERENCES, JSON.stringify(next)); } catch { /* settings remain usable for this session */ }
   };
-  const captureSelection = () => { if (editor.current) selection.current = editor.current.selectionStart; };
+  const captureSelection = () => {
+    if (editor.current) {
+      selection.current = editor.current.selectionStart;
+      selectionEnd.current = editor.current.selectionEnd;
+    }
+  };
+  const cancelMove = () => { setPendingAnchor(null); setMoveMessage(""); };
 
   const persist = useCallback((next: DraftBook) => {
     bookRef.current = next;
@@ -125,22 +140,14 @@ export default function WriterPage() {
     setPreview(false);
     setShowDrafts(false);
     setShowChord(false);
+    setPendingAnchor(null);
+    setMoveMessage("");
     selection.current = 0;
+    selectionEnd.current = 0;
     saveDraft(newDraft());
     editor.current?.focus();
     requestAnimationFrame(() => editor.current?.focus());
   }, [saveDraft]);
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "n") {
-        event.preventDefault();
-        startNew();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [startNew]);
 
   const draft = book?.drafts.find(d => d.id === book.activeId);
   const content = draft?.text ?? "";
@@ -156,6 +163,7 @@ export default function WriterPage() {
     setChord("");
     setShowChord(false);
     selection.current = result.caret;
+    selectionEnd.current = result.caret;
     // The editor stays a native textarea for normal iOS selection, paste, Enter.
     // Restore the insertion point after React updates its value.
     requestAnimationFrame(() => {
@@ -163,6 +171,59 @@ export default function WriterPage() {
       editor.current?.setSelectionRange(result.caret, result.caret);
     });
   };
+  const anchorExisting = () => {
+    if (!draft || preview) return;
+    captureSelection();
+    if (!pendingAnchor) {
+      const source = selectedFreeChord(content, selection.current, selectionEnd.current);
+      if (!source) {
+        setMoveMessage("Select or tap inside one chord on its own chord row, then Anchor chord.");
+        return;
+      }
+      setPendingAnchor({ draftId: draft.id, text: content, source });
+      setMoveMessage("");
+      setShowChord(false);
+      // Preserve the source visibly in the status panel even after native
+      // selection disappears when the user taps the target lyric.
+      editor.current?.focus();
+      editor.current?.setSelectionRange(source.start, source.end);
+      return;
+    }
+    // If the text or draft changed since selecting the source, reject stale
+    // offsets. No chord was removed while the move was pending.
+    if (pendingAnchor.draftId !== draft.id || pendingAnchor.text !== content) {
+      setPendingAnchor(null);
+      setMoveMessage("Draft changed. Select the chord again.");
+      return;
+    }
+    const result = moveFreeChord(content, pendingAnchor.source, selection.current);
+    if (!result) {
+      setMoveMessage("Tap the exact syllable or word in a lyric line, then Anchor here. Your original chord is still in place.");
+      return;
+    }
+    updateAtCaret(result, "");
+    setPendingAnchor(null);
+    setMoveMessage(`Anchored ${pendingAnchor.source.chord}.`);
+  };
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "n") {
+        event.preventDefault();
+        startNew();
+      } else if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key === "Enter" && !preview &&
+          !(event.target instanceof HTMLInputElement)) {
+        event.preventDefault();
+        anchorExisting();
+      } else if (event.key === "Escape" && pendingAnchor) {
+        event.preventDefault();
+        cancelMove();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
   const anchorChord = () => updateAtCaret(insertAnchor(content, selection.current, chord.trim()),
     "Place the cursor in a lyric line, outside an existing chord marker.");
   const detachChord = () => updateAtCaret(detachAnchorLine(content, selection.current),
@@ -191,22 +252,35 @@ export default function WriterPage() {
           <button type="button" className={button} onClick={() => {
             setShowDrafts(false);
             setShowChord(false);
+            cancelMove();
             setPreview(v => !v);
             if (preview) focusEditor();
           }} aria-pressed={preview}>{preview ? "Write" : "Preview"}</button>
-          <button type="button" title="New draft (⌘N / Ctrl+N)" onClick={startNew}
-            className="ml-auto bg-blue-600 hover:bg-blue-500 min-h-11 rounded-lg px-4 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-blue-300">+ New</button>
+          <button type="button" title="New draft; use the button if the browser captures the shortcut" aria-keyshortcuts={appleKeys ? "Meta+N" : "Control+N"} onClick={startNew}
+            className="ml-auto bg-blue-600 hover:bg-blue-500 min-h-11 rounded-lg px-4 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-blue-300">+ New <span className="text-blue-100 font-normal ml-1">{modLabel}N</span></button>
         </div>
       </header>
       <div className="w-full max-w-[1000px] py-5 mx-auto flex-1 flex flex-col" style={{ paddingInline: `min(${prefs.margin}px, 16vw)` }}>
         <div className="flex flex-wrap items-center gap-2 border-b border-white/10 mb-3 pb-2">
-          {!preview && <button className={button} type="button" aria-expanded={showChord} onClick={() => { captureSelection(); setShowChord(v => !v); setChordMessage(""); }}>+ Chord</button>}
+          {!preview && <>
+            <button type="button" aria-keyshortcuts={appleKeys ? "Meta+Shift+Enter" : "Control+Shift+Enter"}
+              onClick={anchorExisting} className="min-h-12 rounded-lg border-2 border-cyan-400 bg-cyan-950 px-4 font-semibold text-cyan-100 hover:bg-cyan-900 focus-visible:outline-2 focus-visible:outline-blue-400">
+              {pendingAnchor ? `Anchor here: ${pendingAnchor.source.chord}` : "Anchor chord"} <span className="ml-1 font-normal text-cyan-200 text-xs">{anchorShortcut}</span>
+            </button>
+            <button className={button + " border border-slate-600 text-slate-100"} type="button" aria-expanded={showChord}
+              onClick={() => { captureSelection(); cancelMove(); setShowChord(v => !v); setChordMessage(""); }}>+ Chord</button>
+          </>}
           <button type="button" className={button} aria-expanded={showLayout} onClick={() => setShowLayout(v => !v)}>Aa</button>
           <div className="ml-auto flex lg:hidden flex-wrap items-center gap-3 text-sm text-slate-300" aria-label="Song analysis">
             <span title="Estimated from chords; not applied automatically">{key ? `${key.tentative ? "Maybe" : "Likely"} ${key.key}` : "Key —"}</span>
             <span className="font-mono text-pink-300 break-all" aria-label={form.length ? `Form: ${form.map(s => s.label).join(", ")}` : "Form: no sections yet"} title={form.map(s => s.label).join(" → ")}>{form.length ? form.map(s => s.code).join("") : "Form —"}</span>
           </div>
         </div>
+        {!preview && (pendingAnchor ? <div role="status" className="mb-3 rounded-lg border border-cyan-400/60 bg-cyan-950/60 px-3 py-2 flex flex-wrap items-center gap-2">
+          <p className="flex-1 min-w-[170px] text-sm text-cyan-100"><strong>{pendingAnchor.source.chord} selected.</strong> Tap the exact lyric syllable or word, then Anchor here. The original chord stays until you confirm.</p>
+          <button type="button" onClick={cancelMove} aria-keyshortcuts="Escape" className={button + " border border-cyan-600"}>Cancel <span className="text-xs">Esc</span></button>
+        </div> : <p className="text-xs text-slate-400 mb-3">Select an existing chord, then Anchor chord. To add a new chord use + Chord.</p>)}
+        {moveMessage && !preview && <p role="status" className="mb-3 text-sm text-cyan-200">{moveMessage}</p>}
         {showLayout && <div className="flex flex-wrap gap-4 mb-3 border border-white/10 rounded-lg p-3" aria-label="Writing layout">
           <label className="flex flex-col flex-1 min-w-[135px] text-sm gap-1">Font size · {prefs.fontSize}px
             <input type="range" aria-label="Font size" min={16} max={36} step={2} value={prefs.fontSize}
@@ -236,7 +310,7 @@ export default function WriterPage() {
         {saveError && <p className="text-sm text-amber-300 mb-3">Browser storage is unavailable. Keep this tab open and download your text before leaving.</p>}
         {showDrafts && <nav aria-label="Saved drafts" className="border border-white/10 rounded-xl mb-4 overflow-hidden">
           {book?.drafts.map(d => <button type="button" key={d.id} className={"w-full min-h-12 flex items-center justify-between px-4 text-left hover:bg-white/10 " + (d.id === book.activeId ? "bg-white/5" : "")}
-            onClick={() => { saveDraft(d); setShowDrafts(false); setShowChord(false); setPreview(false); selection.current = 0; focusEditor(); }}>
+            onClick={() => { saveDraft(d); setShowDrafts(false); setShowChord(false); cancelMove(); setPreview(false); selection.current = 0; selectionEnd.current = 0; focusEditor(); }}>
             <span className="truncate">{draftTitle(d)}</span><span className="text-xs text-slate-400 ml-3 shrink-0">{new Date(d.updatedAt).toLocaleDateString()}</span>
           </button>)}
         </nav>}
@@ -248,7 +322,15 @@ export default function WriterPage() {
             {draft.text.split("\n").map((line, i) => <PreviewLine key={i} line={line} />)}
           </div> :
           <textarea key={draft.id} ref={editor} autoFocus aria-label="Song draft" value={draft.text}
-            onChange={e => { selection.current = e.currentTarget.selectionStart; saveDraft({ ...draft, text: e.currentTarget.value, updatedAt: Date.now() }); }}
+            onChange={e => {
+              selection.current = e.currentTarget.selectionStart;
+              selectionEnd.current = e.currentTarget.selectionEnd;
+              if (pendingAnchor) {
+                setPendingAnchor(null);
+                setMoveMessage("Draft changed. Select the chord again.");
+              }
+              saveDraft({ ...draft, text: e.currentTarget.value, updatedAt: Date.now() });
+            }}
             onSelect={captureSelection} onBlur={captureSelection}
             style={{ fontSize: prefs.fontSize, lineHeight: 1.7, tabSize: 8 }}
             wrap="off" spellCheck={false} placeholder={"Start typing…\n\nC     G     Am     F\nYour lyrics go here."}

@@ -51,7 +51,7 @@ export function readDraftBook(storage: Pick<Storage, "getItem">): DraftBook {
 
 /** A chord line must consist entirely of plausible chord symbols/bar notation.
  * Deliberately avoid guessing from prose, and preserve source spacing. */
-const CHORD = /^[A-G][#b♯♭]?(?:(?:maj|min|m|M|dim|aug|sus|add|omit|no|alt|ø|°|\+|-|[#b♯♭]?\d|[()])*)?(?:\/[A-G][#b♯♭]?)?$/;
+const CHORD = /^[A-G][#b♯♭]?(?:(?:maj|min|m|M|dim|aug|sus|add|omit|no|alt|ø|°|Δ|△|,|\+|-|[#b♯♭]?\d|[()])*)?(?:\/[A-G][#b♯♭]?)?$/;
 const SECTION = /^(verse|chorus|bridge|intro|outro|pre[- ]?chorus|post[- ]?chorus|refrain|instrumental|solo|tag|interlude)(?:\s+\d+)?$/i;
 const SECTION_CODES: Record<string, string> = { verse: "V", chorus: "C", bridge: "B", intro: "I", outro: "O", prechorus: "P", postchorus: "Q", refrain: "R", instrumental: "X", solo: "S", tag: "T", interlude: "L" };
 
@@ -117,6 +117,46 @@ function lineAt(text: string, at: number): { start: number; end: number; row: st
   return { start, end, row: text.slice(start, end), col: at - start };
 }
 
+export type SelectedChord = { chord: string; start: number; end: number };
+
+/** Token spans are based on the unchanged raw source, including whitespace
+ * and barlines. A partial selection within ONE chord selects the full token. */
+export function selectedFreeChord(text: string, start: number, end = start): SelectedChord | null {
+  if (start < 0 || end < start || end > text.length) return null;
+  const row = lineAt(text, start);
+  if (lineKind(row.row) !== "chords" || end > row.end) return null;
+  const tokens = [...row.row.matchAll(/[^\s|:]+/g)].filter(m => validWriterChord(m[0]));
+  // Native double-tap selection may include surrounding spaces. Strip only
+  // spaces from the selected range; never allow more than one chord.
+  if (end > start) {
+    while (start < end && /[ \t]/.test(text[start])) start++;
+    while (end > start && /[ \t]/.test(text[end - 1])) end--;
+    if (start === end) return null;
+  }
+  for (const token of tokens) {
+    const a = row.start + token.index!;
+    const b = a + token[0].length;
+    if (start >= a && end <= b && (start < b || start === end)) {
+      return { chord: token[0], start: a, end: b };
+    }
+  }
+  return null;
+}
+
+/** Move exactly one existing chord into a lyric anchor. Blank the source
+ * token with equal-width spaces rather than shifting the remaining chord
+ * columns or consuming bars. Offset is therefore stable in either direction.
+ * The caller commits these two edits together only on explicit confirmation. */
+export function moveFreeChord(text: string, source: SelectedChord, at: number): { text: string; caret: number } | null {
+  const selected = selectedFreeChord(text, source.start, source.end);
+  if (!selected || selected.chord !== source.chord || selected.start !== source.start || selected.end !== source.end ||
+      at < 0 || at > text.length) return null;
+  const lyric = lineAt(text, at);
+  if (lineKind(lyric.row) !== "text" || !parseAnchors(lyric.row).lyrics.trim()) return null;
+  const blanked = text.slice(0, source.start) + " ".repeat(source.end - source.start) + text.slice(source.end);
+  return insertAnchor(blanked, at, source.chord);
+}
+
 export function insertAnchor(text: string, at: number, chord: string): { text: string; caret: number } | null {
   if (!validWriterChord(chord) || at < 0 || at > text.length) return null;
   const { row, col } = lineAt(text, at);
@@ -136,7 +176,7 @@ export function detachAnchorLine(text: string, at: number): { text: string; care
 export function writerKeyHint(text: string) {
   const symbols = text.split("\n").flatMap(row => {
     if (lineKind(row) === "section") return [];
-    if (lineKind(row) === "chords") return row.replace(/\|/g, " ").trim().split(/\s+/).filter(validWriterChord);
+    if (lineKind(row) === "chords") return row.replace(/[|:]/g, " ").trim().split(/\s+/).filter(validWriterChord);
     return parseAnchors(row).anchors.map(a => a.chord);
   }).map(s => s.replace(/♭/g, "b").replace(/♯/g, "#"));
   if (!symbols.length) return null;
@@ -148,7 +188,7 @@ export function writerKeyHint(text: string) {
 export function lineKind(line: string): "chords" | "section" | "text" {
   const trimmed = line.trim();
   if (sectionLabel(trimmed)) return "section";
-  const tokens = trimmed.replace(/\|/g, " ").trim().split(/\s+/);
+  const tokens = trimmed.replace(/[|:]/g, " ").trim().split(/\s+/);
   if (tokens.some(t => t.length <= 32 && CHORD.test(t)) && tokens.every(t =>
     (t.length <= 32 && CHORD.test(t)) || /^(?:x\d+|:\d*|\/|%|N\.?C\.?)$/i.test(t))) return "chords";
   return "text";
