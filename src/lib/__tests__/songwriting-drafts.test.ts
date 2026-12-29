@@ -30,3 +30,46 @@ describe("songwriting draft", () => {
     expect(() => readDraftBook({ getItem: () => "not JSON" })).toThrow();
   });
 });
+
+import { alignedAnchors, anchorIssues, detachAnchorLine, insertAnchor, parseAnchors, readWriterPrefs, songForm, writerKeyHint } from "../songwriting-drafts";
+
+describe("writer layout and anchors", () => {
+  it("recognizes section names without turning prose into sections", () => {
+    const text = "Verse 1\nHere is a line\nVerse 2:\n[Chorus]\nBridge the gap\n[Verse 3]:\nChorus\nBridge\nChorus";
+    expect(songForm(text).map(s => s.code).join("")).toBe("VVCVCBC");
+    expect(lineKind("Bridge the gap")).toBe("text");
+    expect(lineKind("Pre-Chorus")).toBe("section");
+  });
+  it("inserts at the selected lyric position without removing text, tracks inserted text, and detaches", () => {
+    const source = "Verse 1\nA tiny thought.";
+    const pos = source.indexOf("thought");
+    const anchored = insertAnchor(source, pos, "G/B")!;
+    expect(anchored.text).toBe("Verse 1\nA tiny [G/B]thought.");
+    const moved = anchored.text.replace("A tiny ", "A little ");
+    expect(parseAnchors(moved.split("\n")[1])).toMatchObject({ lyrics: "A little thought.", anchors: [{ chord: "G/B", col: 9 }] });
+    const detached = detachAnchorLine(anchored.text, anchored.caret)!;
+    expect(detached.text).toBe("Verse 1\n       G/B\nA tiny thought.");
+    expect(draftToScore({ ...newDraft(), text: anchored.text }).sections[0].lines).toEqual([{ chords: "       G/B", lyrics: "A tiny thought." }]);
+    expect(insertAnchor(anchored.text, pos + 2, "C")).toBeNull();
+  });
+  it("refuses chart conversion when anchors overlap instead of silently displacing them", () => {
+    const text = "[Cmaj7]a[G]b";
+    expect(anchorIssues(text)).toEqual([1]);
+    expect(alignedAnchors(text)).toBeNull();
+    expect(detachAnchorLine(text, 0)).toBeNull();
+    expect(() => draftToScore({ ...newDraft(), text })).toThrow(/overlap/);
+    expect(parseAnchors("word [aside] [G]text").lyrics).toBe("word [aside] text");
+    expect(alignedAnchors("\t[G]text")).toEqual({ chords: "        G", lyrics: "\ttext" });
+  });
+  it("suggests but does not apply a key from free and anchored chords", () => {
+    const text = "Verse\nC F\n[G7]A line of text [C]ends";
+    expect(writerKeyHint(text)?.key).toBe("C");
+    expect(writerKeyHint("C")?.tentative).toBe(true);
+    expect(writerKeyHint("Only words")).toBeNull();
+    expect(draftToScore({ ...newDraft(), text: "D G A D" }).keySignature).toBe("C");
+  });
+  it("protects device layout settings against invalid bounds", () => {
+    expect(readWriterPrefs({ getItem: () => '{"fontSize":99,"margin":-4}' })).toEqual({ fontSize: 36, margin: 4 });
+    expect(readWriterPrefs({ getItem: () => "{bad}" })).toEqual({ fontSize: 20, margin: 16 });
+  });
+});

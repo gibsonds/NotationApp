@@ -1,8 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CHARTS_PATH, WRITER_STORAGE, WRITER_HANDOFF, chartFile, draftTitle,
-  draftToScore, lineKind, newDraft, readDraftBook, type Draft, type DraftBook } from "@/lib/songwriting-drafts";
+  draftToScore, lineKind, newDraft, readDraftBook, type Draft, type DraftBook,
+  DEFAULT_WRITER_PREFS, WRITER_PREFERENCES, readWriterPrefs, type WriterPrefs,
+  parseAnchors, insertAnchor, detachAnchorLine, anchorIssues, songForm, writerKeyHint, validWriterChord } from "@/lib/songwriting-drafts";
 
 function download(text: string, name: string, type: string) {
   const url = URL.createObjectURL(new Blob([text], { type }));
@@ -15,6 +17,35 @@ function download(text: string, name: string, type: string) {
 
 const button = "min-h-11 px-3 rounded-lg text-sm font-medium text-slate-300 hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-blue-400";
 
+/** The labels are positioned at the actual text insertion points, not at
+ * a guessed word boundary. Close labels stack rather than shift the anchors. */
+function PreviewLine({ line }: { line: string }) {
+  const kind = lineKind(line);
+  const { lyrics, anchors } = parseAnchors(line);
+  if (kind === "section" || !anchors.length) return <div className={
+    kind === "chords" ? "text-amber-300" : kind === "section" ? "text-pink-300 font-semibold" : ""
+  }>{line || "\u00a0"}</div>;
+  const ends: number[] = [];
+  const positioned = anchors.map(anchor => {
+    let lane = ends.findIndex(end => end < anchor.col);
+    if (lane < 0) lane = ends.length;
+    ends[lane] = anchor.col + anchor.chord.length;
+    return { ...anchor, lane };
+  });
+  let col = 0;
+  return <div aria-label="Anchored chord line" style={{ paddingTop: `${ends.length * 1.2}em` }}>
+    {positioned.map((a, i) => {
+      const segment = lyrics.slice(col, a.col);
+      col = a.col;
+      return <Fragment key={i}>{segment}<span className="relative">
+        <span title="Anchored chord" className="absolute left-0 text-cyan-300 leading-tight border-b border-dotted border-cyan-500"
+          style={{ bottom: `${1.15 + a.lane * 1.2}em` }}>{a.chord}</span>
+      </span></Fragment>;
+    })}
+    {lyrics.slice(col) || "\u00a0"}
+  </div>;
+}
+
 export default function WriterPage() {
   const [book, setBook] = useState<DraftBook | null>(null);
   const bookRef = useRef<DraftBook | null>(null);
@@ -24,6 +55,19 @@ export default function WriterPage() {
   const [showDrafts, setShowDrafts] = useState(false);
   const [handoffError, setHandoffError] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
+  const selection = useRef(0);
+  const [prefs, setPrefs] = useState<WriterPrefs>(DEFAULT_WRITER_PREFS);
+  const [showLayout, setShowLayout] = useState(false);
+  const [showChord, setShowChord] = useState(false);
+  const [chord, setChord] = useState("");
+  const [chordMessage, setChordMessage] = useState("");
+  useEffect(() => { setPrefs(readWriterPrefs(localStorage)); }, []);
+  const changePref = (key: keyof WriterPrefs, value: number) => {
+    const next = { ...prefs, [key]: value };
+    setPrefs(next);
+    try { localStorage.setItem(WRITER_PREFERENCES, JSON.stringify(next)); } catch { /* settings remain usable for this session */ }
+  };
+  const captureSelection = () => { if (editor.current) selection.current = editor.current.selectionStart; };
 
   const persist = useCallback((next: DraftBook) => {
     bookRef.current = next;
@@ -80,6 +124,8 @@ export default function WriterPage() {
   const startNew = useCallback(() => {
     setPreview(false);
     setShowDrafts(false);
+    setShowChord(false);
+    selection.current = 0;
     saveDraft(newDraft());
     editor.current?.focus();
     requestAnimationFrame(() => editor.current?.focus());
@@ -97,7 +143,30 @@ export default function WriterPage() {
   }, [startNew]);
 
   const draft = book?.drafts.find(d => d.id === book.activeId);
-  const canExport = !!draft?.text.trim();
+  const content = draft?.text ?? "";
+  const form = useMemo(() => songForm(content), [content]);
+  const key = useMemo(() => writerKeyHint(content), [content]);
+  const issues = useMemo(() => anchorIssues(content), [content]);
+  const canExport = !!content.trim();
+  const canChart = canExport && !issues.length;
+  const updateAtCaret = (result: { text: string; caret: number } | null, error: string) => {
+    if (!draft || !result) { setChordMessage(error); return; }
+    saveDraft({ ...draft, text: result.text, updatedAt: Date.now() });
+    setChordMessage("");
+    setChord("");
+    setShowChord(false);
+    selection.current = result.caret;
+    // The editor stays a native textarea for normal iOS selection, paste, Enter.
+    // Restore the insertion point after React updates its value.
+    requestAnimationFrame(() => {
+      editor.current?.focus();
+      editor.current?.setSelectionRange(result.caret, result.caret);
+    });
+  };
+  const anchorChord = () => updateAtCaret(insertAnchor(content, selection.current, chord.trim()),
+    "Place the cursor in a lyric line, outside an existing chord marker.");
+  const detachChord = () => updateAtCaret(detachAnchorLine(content, selection.current),
+    "Place the cursor on a line with anchored chords. If chord labels overlap, separate them first.");
   const openCharts = () => {
     if (!draft) return;
     try {
@@ -121,6 +190,7 @@ export default function WriterPage() {
           <button type="button" className={button} onClick={() => setShowDrafts(v => !v)} aria-expanded={showDrafts}>Drafts{book ? ` (${book.drafts.length})` : ""}</button>
           <button type="button" className={button} onClick={() => {
             setShowDrafts(false);
+            setShowChord(false);
             setPreview(v => !v);
             if (preview) focusEditor();
           }} aria-pressed={preview}>{preview ? "Write" : "Preview"}</button>
@@ -128,7 +198,37 @@ export default function WriterPage() {
             className="ml-auto bg-blue-600 hover:bg-blue-500 min-h-11 rounded-lg px-4 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-blue-300">+ New</button>
         </div>
       </header>
-      <div className="w-full max-w-[900px] px-4 sm:px-8 py-5 mx-auto flex-1 flex flex-col">
+      <div className="w-full max-w-[1000px] py-5 mx-auto flex-1 flex flex-col" style={{ paddingInline: `min(${prefs.margin}px, 16vw)` }}>
+        <div className="flex flex-wrap items-center gap-2 border-b border-white/10 mb-3 pb-2">
+          {!preview && <button className={button} type="button" aria-expanded={showChord} onClick={() => { captureSelection(); setShowChord(v => !v); setChordMessage(""); }}>+ Chord</button>}
+          <button type="button" className={button} aria-expanded={showLayout} onClick={() => setShowLayout(v => !v)}>Aa</button>
+          <div className="ml-auto flex lg:hidden flex-wrap items-center gap-3 text-sm text-slate-300" aria-label="Song analysis">
+            <span title="Estimated from chords; not applied automatically">{key ? `${key.tentative ? "Maybe" : "Likely"} ${key.key}` : "Key —"}</span>
+            <span className="font-mono text-pink-300 break-all" aria-label={form.length ? `Form: ${form.map(s => s.label).join(", ")}` : "Form: no sections yet"} title={form.map(s => s.label).join(" → ")}>{form.length ? form.map(s => s.code).join("") : "Form —"}</span>
+          </div>
+        </div>
+        {showLayout && <div className="flex flex-wrap gap-4 mb-3 border border-white/10 rounded-lg p-3" aria-label="Writing layout">
+          <label className="flex flex-col flex-1 min-w-[135px] text-sm gap-1">Font size · {prefs.fontSize}px
+            <input type="range" aria-label="Font size" min={16} max={36} step={2} value={prefs.fontSize}
+              className="min-h-11 w-full accent-blue-400" onChange={e => changePref("fontSize", Number(e.target.value))} />
+          </label>
+          <label className="flex flex-col flex-1 min-w-[135px] text-sm gap-1">Side margins · {prefs.margin}px
+            <input type="range" aria-label="Side margins" min={4} max={96} step={4} value={prefs.margin}
+              className="min-h-11 w-full accent-blue-400" onChange={e => changePref("margin", Number(e.target.value))} />
+          </label>
+          <p className="basis-full text-xs text-slate-400">Layout is saved on this device. Margins are capped on small screens to leave writing space.</p>
+        </div>}
+        {showChord && !preview && <div className="border border-white/10 rounded-lg p-3 mb-3">
+          <form className="flex flex-wrap items-center gap-2" onSubmit={e => { e.preventDefault(); anchorChord(); }}>
+            <input aria-label="Chord symbol" value={chord} onChange={e => setChord(e.target.value)} placeholder="e.g. G/B"
+              autoCapitalize="none" spellCheck={false} className="min-h-11 w-28 rounded bg-slate-800 px-3 text-lg focus-visible:outline-2 focus-visible:outline-blue-400" />
+            <button disabled={!validWriterChord(chord.trim())} type="submit" className="min-h-11 bg-blue-600 disabled:opacity-40 rounded-lg px-3 text-sm font-semibold">Anchor</button>
+            <button type="button" onClick={detachChord} className={button}>Detach line</button>
+          </form>
+          <p className="text-xs text-slate-400 mt-2">Put the cursor before a lyric, then Anchor. [G] stays with the lyric as you type. Detach line converts its anchors into a movable chord row.</p>
+          {chordMessage && <p role="alert" className="text-amber-300 text-sm mt-2">{chordMessage}</p>}
+        </div>}
+        {issues.length > 0 && <p role="status" className="mb-3 text-sm text-amber-300">Chord anchors on line {issues.join(", ")} are too close for a single Charts chord row. Move an anchor or add lyric space before exporting to Charts. Your text stays unchanged.</p>}
         <div className="flex items-center justify-between text-xs mb-4 text-slate-400">
           <span className="font-medium uppercase tracking-widest">Song draft</span>
           <span role="status" className={saveError ? "text-amber-300" : "text-slate-400"}>{saveError ? "Not saved · download a copy" : book ? "Saved on this device" : "Loading..."}</span>
@@ -136,26 +236,41 @@ export default function WriterPage() {
         {saveError && <p className="text-sm text-amber-300 mb-3">Browser storage is unavailable. Keep this tab open and download your text before leaving.</p>}
         {showDrafts && <nav aria-label="Saved drafts" className="border border-white/10 rounded-xl mb-4 overflow-hidden">
           {book?.drafts.map(d => <button type="button" key={d.id} className={"w-full min-h-12 flex items-center justify-between px-4 text-left hover:bg-white/10 " + (d.id === book.activeId ? "bg-white/5" : "")}
-            onClick={() => { saveDraft(d); setShowDrafts(false); setPreview(false); focusEditor(); }}>
+            onClick={() => { saveDraft(d); setShowDrafts(false); setShowChord(false); setPreview(false); selection.current = 0; focusEditor(); }}>
             <span className="truncate">{draftTitle(d)}</span><span className="text-xs text-slate-400 ml-3 shrink-0">{new Date(d.updatedAt).toLocaleDateString()}</span>
           </button>)}
         </nav>}
+        <div className="flex flex-1 items-start gap-4">
+          <div className="flex-1 min-w-0 self-stretch flex flex-col">
         {draft && (preview ?
-          <div aria-label="Chord-aware preview" className="font-mono whitespace-pre flex-1 overflow-x-auto text-[17px] leading-8 min-h-[45vh]">
-            {draft.text.split("\n").map((line, i) => <div key={i} className={
-              lineKind(line) === "chords" ? "text-amber-300 font-medium" : lineKind(line) === "section" ? "text-pink-300 font-semibold" : ""
-            }>{line || "\u00a0"}</div>)}
+          <div aria-label="Chord-aware preview" className="font-mono whitespace-pre flex-1 overflow-x-auto min-h-[45vh]"
+            style={{ fontSize: prefs.fontSize, lineHeight: 1.7, tabSize: 8 }}>
+            {draft.text.split("\n").map((line, i) => <PreviewLine key={i} line={line} />)}
           </div> :
           <textarea key={draft.id} ref={editor} autoFocus aria-label="Song draft" value={draft.text}
-            onChange={e => saveDraft({ ...draft, text: e.currentTarget.value, updatedAt: Date.now() })}
+            onChange={e => { selection.current = e.currentTarget.selectionStart; saveDraft({ ...draft, text: e.currentTarget.value, updatedAt: Date.now() }); }}
+            onSelect={captureSelection} onBlur={captureSelection}
+            style={{ fontSize: prefs.fontSize, lineHeight: 1.7, tabSize: 8 }}
             wrap="off" spellCheck={false} placeholder={"Start typing…\n\nC     G     Am     F\nYour lyrics go here."}
-            className="flex-1 w-full resize-none bg-transparent focus:outline-none min-h-[52vh] font-mono text-[17px] leading-8 placeholder:text-slate-600 whitespace-pre overflow-x-auto" />)}
+            className="flex-1 w-full resize-none bg-transparent focus:outline-none min-h-[52vh] font-mono placeholder:text-slate-600 whitespace-pre overflow-x-auto selection:bg-blue-400 selection:text-slate-950" />)}
+          </div>
+          <aside className="hidden lg:flex flex-col shrink-0 w-36 border-l border-white/10 pl-4 text-sm text-slate-300 gap-4" aria-label="Song analysis margin">
+            <div><span className="text-xs text-slate-400 uppercase tracking-wider">Suggested key</span>
+              <p className="mt-1 font-semibold">{key ? `${key.tentative ? "Maybe" : "Likely"} ${key.key}` : "—"}</p>
+              {key && <p className="text-xs text-slate-400">Chord-based estimate{key.tentative ? "; ambiguous" : ""}</p>}
+            </div>
+            <div><span className="text-xs text-slate-400 uppercase tracking-wider">Song form</span>
+              <p className="font-mono text-pink-300 break-all mt-1" aria-label={form.length ? `Form: ${form.map(s => s.label).join(", ")}` : "Form: no sections yet"}>{form.map(s => s.code).join("") || "—"}</p>
+              <ol className="text-xs text-slate-400 space-y-1 mt-2">{form.map((s, i) => <li key={i}>{s.code} · {s.label}</li>)}</ol>
+            </div>
+          </aside>
+        </div>
         <footer className="border-t border-white/10 mt-5 pt-3 pb-[env(safe-area-inset-bottom)]">
           <details className="text-sm text-slate-400">
             <summary className="cursor-pointer min-h-11 flex items-center">More · export and open in Charts</summary>
             <div className="flex flex-wrap gap-2">
-              <button type="button" disabled={!canExport || saveError} onClick={openCharts} className={button + " border border-slate-700 disabled:opacity-40"}>Open in Charts…</button>
-              <button type="button" disabled={!canExport} onClick={exportFile} className={button + " disabled:opacity-40"}>Download chart</button>
+              <button type="button" disabled={!canChart || saveError} onClick={openCharts} className={button + " border border-slate-700 disabled:opacity-40"}>Open in Charts…</button>
+              <button type="button" disabled={!canChart} onClick={exportFile} className={button + " disabled:opacity-40"}>Download chart</button>
               <button type="button" disabled={!canExport} onClick={() => draft && download(draft.text, "song-draft.txt", "text/plain")} className={button + " disabled:opacity-40"}>Download text</button>
             </div>
             <p className="text-xs mt-2">Drafts stay in this browser. Open in Charts prepares a new chart; no songbook is changed until you save it there.</p>
