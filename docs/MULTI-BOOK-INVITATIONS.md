@@ -12,7 +12,7 @@ are configured and tested. No recipient lookup or sign-in method is guessed.
 
 ## Try the local preview on this Mac
 
-Use Node 22, run `npm ci` and `npm ci --prefix infra`, then
+Use Node 24, run `npm ci` and `npm ci --prefix infra`, then
 `npm run preview:invitations` from this checkout. It prints
 `http://127.0.0.1:4319`. This loopback URL works on this Mac, not an iPhone.
 The server binds only to loopback, never reads .env files, and refuses foreign

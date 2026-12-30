@@ -92,7 +92,7 @@ export class NotationAuthStack extends Stack {
 
     const fn = new NodejsFunction(this, "Handler", {
       entry: path.join(__dirname, "..", "lambda", "handler-auth.ts"),
-      runtime: Runtime.NODEJS_22_X,
+      runtime: Runtime.NODEJS_24_X,
       memorySize: 512,
       // The account cap is 10 and AWS requires those slots to stay unreserved.
       // API throttles provide app-specific limits.
@@ -119,7 +119,7 @@ export class NotationAuthStack extends Stack {
       bundling: {
         minify: true,
         sourceMap: true,
-        target: "node20",
+        target: "node24",
         externalModules: [],
       },
     });

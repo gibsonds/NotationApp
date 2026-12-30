@@ -259,7 +259,7 @@ def inspect_live(features):
     identity = aws('sts', 'get-caller-identity')
     require(identity['Account'] == ACCOUNT and identity['Arn'].startswith(f'arn:aws:sts::{ACCOUNT}:assumed-role/NotationChartsRelease/'), 'Wrong deployment identity')
     function = aws('lambda', 'get-function-configuration', '--function-name', FUNCTION)
-    require(function['FunctionArn'] == FUNCTION_ARN and function['Runtime'] == 'nodejs22.x' and function['Handler'] == 'index.handler', 'Unexpected Lambda target/runtime/handler')
+    require(function['FunctionArn'] == FUNCTION_ARN and function['Runtime'] == 'nodejs24.x' and function['Handler'] == 'index.handler', 'Unexpected Lambda target/runtime/handler')
     require(function.get('Version') == '$LATEST' and function.get('State') == 'Active' and
             function.get('LastUpdateStatus') == 'Successful' and
             isinstance(function.get('RevisionId'), str) and function['RevisionId'],
