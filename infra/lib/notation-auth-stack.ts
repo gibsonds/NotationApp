@@ -106,7 +106,9 @@ export class NotationAuthStack extends Stack {
         SESSION_TABLE_NAME: sessions.tableName,
         COOKIE_SESSIONS: "1",
         SESSION_MIGRATION_UNTIL: "2026-10-16T00:00:00Z",
-        APP_ORIGINS: appOrigins.join(","),
+        // Preserve the already deployed Charts origin in the production
+        // handler allowlist; do not expand API CORS or test-origin access.
+        APP_ORIGINS: [...new Set([...appOrigins, ...(!isTest ? ["https://charts.collisionstorm.com"] : [])])].join(","),
         LEGACY_TABLE_NAME: props.legacyTableName,
         OAUTH_ISSUER: process.env.OAUTH_ISSUER ?? "https://api.oauth42.com",
         OAUTH_JWKS_URL:
