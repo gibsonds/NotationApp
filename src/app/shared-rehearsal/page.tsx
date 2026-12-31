@@ -14,7 +14,7 @@ const waveformShape=z.object({
 });
 const sharedSchema=z.object({
   title:z.string().min(1).max(100),expiresAt:z.number().int().positive(),
-  takes:z.array(z.object({bytes:z.number().int().positive().max(512*1024*1024),
+  takes:z.array(z.object({bytes:z.number().int().positive().max(512*1024*1024),partial:z.literal(true).optional(),
     mimeType:z.enum(["audio/mp4","audio/webm","audio/ogg","audio/wav","audio/mpeg","audio/aac","audio/x-m4a"]),waveform:waveformShape.optional().catch(undefined)})).min(1).max(8),
   cues:z.array(z.object({take:z.number().int().min(0).max(7),ms:z.number().int().nonnegative(),label:z.string().max(160),kind:z.enum(["chart","spoken","pick"]).optional().catch(undefined)})).max(40),
 });
@@ -119,11 +119,14 @@ export default function SharedRehearsal(){
     {!report&&!problem&&<p role="status">Opening shared rehearsal…</p>}
     {report&&<>
       <section aria-label="Rehearsal recording" className={box}>
-        <h2 className="font-semibold">Full recording</h2>
+        <h2 className="font-semibold">{report.takes.some(t=>t.partial)?"Available audio":"Full recording"}</h2>
+        {report.takes[viewTake].partial&&<p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+          Partial recording. Only the captured audio is available. Chart times are approximate.
+        </p>}
         <div className="flex flex-wrap gap-3">{report.takes.map((take,i)=>{
           const length=durations[i]??take.waveform?.audioDurationMs;
           return <button key={i} className={button} aria-pressed={i===selected}
-            disabled={!ready} onClick={()=>choose(i,0,false)}>Full Take {i+1}{length!==undefined?" · "+reviewTime(length):""}</button>;
+            disabled={!ready} onClick={()=>choose(i,0,false)}>{take.partial?"Partial":"Full"} Take {i+1}{length!==undefined?" · "+reviewTime(length):""}</button>;
         })}</div>
         {wave&&<WaveformPreview waveform={wave} duration={duration} position={position}/>}
         {!wave&&<p className="text-sm text-slate-600">No waveform preview was shared for this take.</p>}

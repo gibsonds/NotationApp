@@ -10,6 +10,7 @@ interface Props {
   onSeek: (seconds: number) => void;
   range?: { start: number; end: number; label: string };
   disabled?: boolean;
+  levelsLabel?:string;
   recordedPeaks?: {bucketMs:number;peaks:readonly (number|null)[]};
 }
 
@@ -37,7 +38,7 @@ function timestamp(seconds: number) {
   return hours ? `${hours}:${String(mins).padStart(2, "0")}:${sec}` : `${mins}:${sec}`;
 }
 
-export default function RehearsalWaveform({ audio, duration, time, onSeek, range, disabled, recordedPeaks }: Props) {
+export default function RehearsalWaveform({ audio, duration, time, onSeek, range, disabled, recordedPeaks,levelsLabel }: Props) {
   const [result, setResult] = useState<{ blob: Blob; peaks: number[] } | null>(null);
   const decode = audio !== null && supportsWaveformDecode(duration, audio.size);
   useEffect(() => {
@@ -91,7 +92,7 @@ export default function RehearsalWaveform({ audio, duration, time, onSeek, range
         {!displayPeaks && audio && !decode && length > 0 && <span>Timeline only: no waveform saved for this longer take</span>}
         {!displayPeaks && decode && !peaks && <span>Preparing waveform…</span>}
         {!displayPeaks && peaks?.length === 0 && <span>Waveform unavailable</span>}
-        {displayPeaks && !decodedPeaks?.length && <span>Recording-time levels</span>}
+        {displayPeaks && !decodedPeaks?.length && <span>{levelsLabel??"Recording-time levels"}</span>}
       </div>
     </div>
   );

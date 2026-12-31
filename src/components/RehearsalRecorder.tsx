@@ -15,7 +15,9 @@ import {getSets} from "@/lib/song-sets";
 import {OpenStandaloneRehearsalEvent,rehearsalPlans} from "@/lib/rehearsal-plan";
 import {discoverRehearsalInputs,missingRehearsalInput,rehearsalAudioConstraints,type RehearsalInput} from "@/lib/rehearsal-input";
 import {shareWaveform} from "@/lib/shared-rehearsal-report";
+import {automaticKey} from "@/lib/rehearsal-draft";
 import RehearsalShare from "@/components/RehearsalShare";
+import RehearsalDraft from "@/components/RehearsalDraft";
 import RehearsalReview from "@/components/RehearsalReview";
 import { backupRehearsal, listSyncedRehearsals, loadCombinedReview, REHEARSAL_CLOUD_ENABLED } from "@/lib/rehearsal-cloud";
 
@@ -23,6 +25,7 @@ import {combinedReviewId,pendingCombinedReview,type CombinedReview} from "@/lib/
 type RehearsalView={session:RehearsalSession;atMs:number;combined?:CombinedReview};
 
 type Phase="idle"|"starting"|"recording"|"paused"|"stopping";
+const isPartial=(s:RehearsalSession)=>s.state==="interrupted"||s.processing?.status==="ready"&&s.processing.partial;
 type EventData=Omit<RehearsalEvent,"sessionId"|"seq"|"elapsedMs"|"wallTime">;
 interface Active {
   session:RehearsalSession; recorder:MediaRecorder; stream:MediaStream;
@@ -77,18 +80,35 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
   const [sessions,setSessions]=useState<RehearsalSession[]>([]);
-  const [catalog,setCatalog]=useState<{owner:string;rows:RehearsalSession[]}|null>(null);
+  const [catalog,setCatalog]=useState<{owner:string;rows:RehearsalSession[];automatic:boolean}|null>(null);
+  const [preference,setPreference]=useState<{owner:string;enabled:boolean}>();
+  const available=!!owner&&catalog?.owner===owner&&catalog.automatic;
+  const automatic=available&&preference?.owner===owner&&preference.enabled;
   const [catalogVersion,setCatalogVersion]=useState(0);
   const [catalogStatus,setCatalogStatus]=useState<{owner:string;error:boolean}|null>(null);
+  const viewingReports=open||!!review;
   useEffect(()=>{
-    if(!owner||!open||!REHEARSAL_CLOUD_ENABLED)return;
+    if(!owner||!viewingReports||!REHEARSAL_CLOUD_ENABLED)return;
     const request=new AbortController();
-    void listSyncedRehearsals(owner,AbortSignal.any([request.signal,AbortSignal.timeout(25000)]))
-      .then(rows=>{if(!request.signal.aborted&&currentOwner()===owner){setCatalog({owner,rows});setCatalogStatus({owner,error:false});}})
+    let automatic=false;
+    void listSyncedRehearsals(owner,AbortSignal.any([request.signal,AbortSignal.timeout(25000)]),enabled=>{automatic=enabled;})
+      .then(rows=>{
+        if(request.signal.aborted||currentOwner()!==owner)return;
+        setCatalog({owner,rows,automatic});setCatalogStatus({owner,error:false});
+        let enabled=false;
+        try{enabled=localStorage.getItem(automaticKey(owner))==="1";}catch{/* default off */}
+        setPreference(previous=>previous?.owner===owner?previous:{owner,enabled});
+      })
       .catch(()=>{if(!request.signal.aborted&&currentOwner()===owner)setCatalogStatus({owner,error:true});});
     return ()=>request.abort();
-  },[owner,open,catalogVersion]);
+  },[owner,viewingReports,catalogVersion]);
+  useEffect(()=>{
+    if(!viewingReports||catalog?.owner!==owner||!catalog.rows.some(row=>row.processing?.status==="queued"))return;
+    const timer=window.setInterval(()=>{if(!document.hidden)setCatalogVersion(v=>v+1);},90000);
+    return ()=>window.clearInterval(timer);
+  },[catalog,owner,viewingReports]);
   const [uploading,setUploading]=useState<string|null>(null);
+  const [syncProblem,setSyncProblem]=useState<{owner:string;id:string;message:string}>();
   const [logActivity,setLogActivity]=useState(true);
   const [standaloneMode,setStandaloneMode]=useState(false);
   const [keepAwake,setKeepAwake]=useState(true);
@@ -154,32 +174,68 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   const mounted=useRef(true);
   const uploadingRef=useRef(false);
   const [consent,setConsent]=useState(false);
-  const refresh=async (account:string) => {
+  const refresh=useCallback(async (account:string) => {
     try {
       const rows=await listRehearsals(account);
       if (mounted.current && currentOwner()===account) setSessions(rows);
     } catch(e) {if(mounted.current) setError(errorText(e));}
-  };
-  const syncPending=async(account:string, manualId:string) => {
+  },[]);
+  const syncPending=useCallback(async(account:string, id:string,mode:"manual"|"auto"="manual") => {
     if (!REHEARSAL_CLOUD_ENABLED || uploadingRef.current || active.current || starting.current || currentOwner()!==account) return;
     uploadingRef.current=true;
-    if (mounted.current) {setError("");setNotice("");}
+    if (mounted.current&&mode==="manual") {setError("");setNotice("");}
     try {
       const rows=await listRehearsals(account);
       for(const s of rows) {
-        if(s.owner!==account || s.id!==manualId || s.reportSynced || s.state==="recording" || !s.bytes) continue;
+        if(s.owner!==account || s.id!==id || s.reportSynced || s.state==="recording" || !s.bytes) continue;
+        if(mode==="auto"&&(!s.automaticReport||!s.autoBackup))continue;
         if(currentOwner()!==account || active.current || starting.current) break;
         if(mounted.current) setUploading(s.id);
-        await backupRehearsal(s, "manual");
-        if(mounted.current && currentOwner()===account) {setNotice("Private rehearsal report saved to your Charts account.");setCatalogVersion(v=>v+1);}
+        await backupRehearsal(s,mode);
+        if(mounted.current && currentOwner()===account) {
+          setSyncProblem(value=>value?.owner===account&&value.id===id?undefined:value);
+          if(!active.current&&!starting.current){
+            setNotice(s.automaticReport?"Original backed up to your Charts account.":"Private rehearsal report saved to your Charts account.");
+          }
+          setCatalogVersion(v=>v+1);
+        }
       }
-    } catch(e) {if(mounted.current) setError(errorText(e));}
+    } catch(e) {
+      if(mounted.current&&currentOwner()===account){
+        if(!active.current&&!starting.current)setNotice("");
+        setSyncProblem({owner:account,id,message:errorText(e)});
+      }
+    }
     finally {
       uploadingRef.current=false;
       if(mounted.current) setUploading(null);
       await refresh(account);
     }
-  };
+  },[refresh]);
+
+  // Recovery is opt-in per captured take, never inferred from old cloud
+  // flags. Keep retry traffic bounded and don't start work during capture.
+  const attempts=useRef(new Map<string,{count:number;at:number}>());
+  useEffect(()=>{
+    if(!owner||!REHEARSAL_CLOUD_ENABLED)return;
+    const resume=()=>{attempts.current.clear();void refresh(owner);};
+    window.addEventListener("online",resume);
+    return ()=>window.removeEventListener("online",resume);
+  },[owner,refresh]);
+  useEffect(()=>{
+    if(!owner||!REHEARSAL_CLOUD_ENABLED||uploading||phase!=="idle"||navigator.onLine===false)return;
+    const pending=sessions.filter(s=>s.owner===owner&&s.automaticReport&&s.autoBackup&&s.state!=="recording"&&s.bytes&&!s.reportSynced)
+      .map(s=>({id:s.id,attempt:attempts.current.get(owner+":"+s.id)??{count:0,at:0}}))
+      .filter(item=>item.attempt.count<3).sort((a,b)=>a.attempt.at-b.attempt.at)[0];
+    if(!pending)return;
+    const {id,attempt}=pending;
+    const timer=window.setTimeout(()=>{
+      if(uploadingRef.current||active.current||starting.current||currentOwner()!==owner)return;
+      attempts.current.set(owner+":"+id,{count:attempt.count+1,at:Date.now()+30000*2**attempt.count});
+      void syncPending(owner,id,"auto");
+    },Math.max(0,attempt.at-Date.now()));
+    return ()=>window.clearTimeout(timer);
+  },[owner,phase,sessions,syncPending,uploading]);
 
   const stop=useCallback(() => {
     const a=active.current;
@@ -248,8 +304,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   useEffect(()=>{
     if(!owner) return;
     void refresh(owner);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  },[owner]);
+  },[owner,refresh]);
   useEffect(()=>{
     const enterStandalone=()=>{
       if(!currentOwner())return;
@@ -300,7 +355,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   const start=async(rehearsalId?:string)=>{
     if(starting.current || active.current || choosingInput.current || !consent) return;
     const account=currentOwner();
-    if(!account){setError("Open your signed-in songbook first.");return;}
+    if(!account||account!==owner){setError("Open your signed-in songbook first.");return;}
     if(!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder==="undefined"){
       setError("This browser cannot record audio. Use your own recorder for tonight.");return;
     }
@@ -324,7 +379,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
       const baseMime=recorder.mimeType.split(";")[0] || mime?.split(";")[0] || "audio/webm";
       const session:RehearsalSession={id:crypto.randomUUID(),owner:account,rehearsalId:rehearsalId??crypto.randomUUID(),startedAt:Date.now(),mimeType:baseMime,
         bitrate:recorder.audioBitsPerSecond||160000,state:"recording",bytes:0,chunks:0,
-        autoBackup:false,captureHealth:health.snapshot(),...(plannedSet?{plannedSet}:{})};
+        autoBackup:!!automatic,...(automatic?{automaticReport:true}:{}),captureHealth:health.snapshot(),...(plannedSet?{plannedSet}:{})};
       await putSession(session);created=session;
       if(!mounted.current || currentOwner()!==account) throw new Error("Account changed; recording cancelled.");
       const a:Active={session,recorder,stream,origin:performance.now(),pausedAt:null,outsideChart:false,chartContext:!standaloneMode||logActivity,stopRequested:false,queue:Promise.resolve(),seq:0,failure:"",
@@ -427,7 +482,8 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
             if(mounted.current&&currentOwner()===account) {
               if(saved.bytes && saved.rehearsalId)setCurrentRehearsal({owner:account,id:saved.rehearsalId});
               setCaptureWarning("");setChannelWarning("");setCaptureFailed(saved.state==="interrupted");
-              setNotice(saved.bytes?saved.state==="interrupted"?"Partial take saved on this device. Check the microphone and start another take.":"Take saved on this device. Back up now when you’re on Wi-Fi.":"No audio data was captured.");
+              setNotice(saved.bytes?saved.state==="interrupted"?"Partial take saved on this device. Check the microphone and start another take.":
+                saved.automaticReport?"Take saved on this device. Private backup pending.":"Take saved on this device. Back up now when you’re on Wi-Fi.":"No audio data was captured.");
               setOpen(true);
             }
           }catch(e){if(mounted.current)setError("Could not finalize recording: "+errorText(e));}
@@ -464,7 +520,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
     }catch(e){setError(errorText(e));}
   };
   const recover=async(s:RehearsalSession)=>{
-    if(currentOwner()!==s.owner||active.current?.session.id===s.id)return;
+    if(currentOwner()!==s.owner||active.current||starting.current)return;
     if(!confirm("Only recover if this recording is no longer running in another tab. The audio container may require repair. Continue?"))return;
     try{
       await putSession({...s,state:"interrupted",endedAt:Date.now(),error:"Recovered incomplete recording."});
@@ -475,8 +531,13 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   const localRows=owner?sessions.filter(s=>s.owner===owner):[];
   const syncedRows=owner&&catalog?.owner===owner?catalog.rows:[];
   const localIds=new Set(localRows.map(s=>s.id));
-  const syncedIds=new Set(syncedRows.map(s=>s.id));
-  const rows=[...localRows.map(s=>syncedIds.has(s.id)&&!s.reportSynced?{...s,reportSynced:true}:s),...syncedRows.filter(s=>!localIds.has(s.id))].sort((a,b)=>b.startedAt-a.startedAt);
+  const syncedById=new Map(syncedRows.map(s=>[s.id,s]));
+  const rows=[...localRows.map(s=>{
+    const remote=syncedById.get(s.id);
+    return remote&&s.bytes===remote.bytes&&s.mimeType===remote.mimeType&&s.rehearsalId===remote.rehearsalId&&
+      s.startedAt===remote.startedAt&&(s.endedAt??s.startedAt)===remote.endedAt
+      ?{...s,cloud:"saved" as const,reportSynced:true,processing:remote.processing}:s;
+  }),...syncedRows.filter(s=>!localIds.has(s.id))].sort((a,b)=>b.startedAt-a.startedAt||b.id.localeCompare(a.id));
   const groups = new Map<string,RehearsalSession[]>();
   for (const row of rows) {
     const key = row.rehearsalId ?? row.id;
@@ -495,9 +556,12 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   };
   const showReview=review&&review.session.owner===owner&&phase==="idle";
   const shareTakes=showReview&&!review.combined?(groups.get(review.session.rehearsalId??review.session.id)??[]).filter(s=>s.reportSynced&&s.bytes>0&&s.state!=="recording"):[];
+  const current=shareTakes.find(s=>s.id===review?.session.id);
 
   return (<>
-    {showReview&&<RehearsalReview key={review.session.id+":"+review.atMs} session={review.session} initialMs={review.atMs} combined={review.combined}
+    {showReview&&<RehearsalReview key={owner+":"+review.session.id+":"+review.atMs} session={review.session} initialMs={review.atMs} combined={review.combined}
+      processing={current?.processing}
+      draft={current?.processing&&<RehearsalDraft session={current} takes={shareTakes} refresh={()=>setCatalogVersion(v=>v+1)}/>}
       onRemoveLocal={review.session.syncedEventsBytes?undefined:async()=>{
         const s=review.session;
         if(currentOwner()!==s.owner||active.current||starting.current)throw new Error("This recording is no longer available.");
@@ -511,10 +575,10 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
         const aggregate=take>=0&&peaks?shareWaveform(peaks,duration):undefined;
         return <RehearsalShare takes={shareTakes} waveform={aggregate?{take,...aggregate}:undefined}/>;
       }:undefined}
-      takeNavigation={siblingTakes.length>1?<nav aria-label="Full rehearsal takes" className="flex flex-wrap gap-2">
+      takeNavigation={siblingTakes.length>1?<nav aria-label={siblingTakes.some(isPartial)?"Available rehearsal takes":"Full rehearsal takes"} className="flex flex-wrap gap-2">
         {siblingTakes.map((take,i)=><button type="button" key={take.id} aria-current={take.id===review.session.id?"true":undefined}
           className={control+(take.id===review.session.id?" bg-blue-700 text-white":" border text-blue-700")}
-          onClick={()=>enterReview(take)}>Full Take {i+1}</button>)}
+          onClick={()=>enterReview(take)}>{isPartial(take)?"Partial":"Full"} Take {i+1}</button>)}
       </nav>:undefined}
       close={()=>{setReview(null);setOpen(true);}} onOpen={enterReview}
       onJump={(atMs)=>{setReview(null);setOpen(false);setResumeReview({...review,atMs});}}/>}
@@ -561,6 +625,15 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
               </label>
             <label className="flex items-center gap-2 min-h-11 text-sm"><input type="checkbox" checked={logActivity} onChange={e=>setLogActivity(e.target.checked)}/> Record chart activity for later alignment</label>
             <label className="flex items-center gap-2 min-h-11 text-sm"><input type="checkbox" checked={keepAwake} onChange={e=>setKeepAwake(e.target.checked)}/> Keep screen awake (if supported)</label>
+            {available&&<><label className="flex min-h-11 items-center gap-2 text-sm">
+              <input type="checkbox" checked={!!automatic} onChange={e=>{
+                if(owner!==currentOwner())return;
+                const enabled=e.target.checked;
+                try{localStorage.setItem(automaticKey(owner),enabled?"1":"0");setPreference({owner,enabled});}
+                catch{setError("Couldn’t save your backup choice. Check device storage before recording.");}
+              }}/> Automatically back up new takes and prepare private reports
+            </label>
+            <p className="mb-2 text-xs text-gray-600">For this account on this device. Uploads audio and activity after saving, including on cellular. Nothing is shared until you confirm a link.</p></>}
             </fieldset>
             {continuingId&&<button className={control+" bg-red-600 text-white w-full disabled:opacity-50"} disabled={!consent||combinedBusy||inputSetup}
               onClick={()=>void start(continuingId)}>Start another take in this rehearsal</button>}
@@ -574,7 +647,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
           {notice&&<p role="status" className="text-sm text-gray-600">{notice}</p>}
           <h3 className="border-t border-gray-200 pt-2 text-sm font-medium">Rehearsal reports and recordings</h3>
           {REHEARSAL_CLOUD_ENABLED&&catalogStatus?.owner===owner&&catalogStatus?.error&&<p className="text-xs text-amber-800">Synced reports unavailable. Recordings on this device are still shown.</p>}
-          {REHEARSAL_CLOUD_ENABLED&&rows.some(s=>s.cloud!=="saved"&&s.bytes>0)&&<p className="text-xs text-gray-600">Back up manually on Wi-Fi to avoid using cellular data.</p>}
+          {REHEARSAL_CLOUD_ENABLED&&rows.some(s=>!s.automaticReport&&s.cloud!=="saved"&&s.bytes>0)&&<p className="text-xs text-gray-600">Back up manually on Wi-Fi to avoid using cellular data.</p>}
           {!rows.length&&<p className="text-xs text-gray-500">Your recordings will appear here. Export originals to Files for a durable backup.</p>}
           {[...groups].map(([key,takes])=>{
             const playable=takes.find(s=>s.state!=="recording"&&s.bytes>0);
@@ -587,12 +660,18 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
                 document.querySelector("#rehearsal-recorder-panel")?.scrollTo(0,0);
               }}>Continue this rehearsal</button>}
               {takes.map((s,i)=><div key={s.id} className="border-t py-1">
-                <div className="text-xs text-gray-600">Take {i+1} · {(s.bytes/1e6).toFixed(1)} MB · {s.state==="recording"?"Unfinished":s.syncedEventsBytes?"Synced report":s.localAudioRemoved?"Device audio removed":"Saved on this device"}{uploading===s.id?" · Uploading…":s.reportSynced?" · Private report ready":s.cloud==="saved"?" · Backed up to S3":" · Not backed up"}</div>
-                {s.state==="interrupted"&&<div className="text-xs font-medium text-amber-800">Partial or interrupted take</div>}
+                <div className="text-xs text-gray-600">Take {i+1} · {(s.bytes/1e6).toFixed(1)} MB · {s.state==="recording"?"Unfinished":s.syncedEventsBytes?"Synced report":s.localAudioRemoved?"Device audio removed":"Saved on this device"}{uploading===s.id?" · Uploading…":s.reportSynced?s.processing||s.automaticReport?" · Original verified":" · Private report ready":s.cloud==="saved"?" · Backed up to S3":" · Not backed up"}</div>
+                {isPartial(s)&&<div className="text-xs font-medium text-amber-800">Partial or interrupted take</div>}
+                {!s.reportSynced&&syncProblem?.owner===owner&&syncProblem?.id===s.id&&<p role="alert" className="text-sm text-amber-800">
+                  {s.cloud==="saved"?"Audio and activity are backed up. Sync the report without uploading again.":syncProblem.message}
+                </p>}
+                {s.processing&&<p className="text-xs text-gray-700">{s.processing.status==="ready"?
+                  "Listening copy ready · "+elapsedLabel(s.processing.waveform.audioDurationMs):
+                  s.processing.status==="failed"?"Listening copy failed. Open the report to retry.":"Preparing private listening copy…"}</p>}
                 {s.captureHealth&&<div className="text-xs text-gray-600">{captureChannelText(s.captureHealth.reportedChannels)} Last saved chunk received at rehearsal clock {elapsedLabel(s.captureHealth.lastCommittedMs??0)} (not measured audio duration).</div>}
                 {s.captureHealth?.channelWarning&&<div className="text-xs text-amber-700">{s.captureHealth.channelWarning}</div>}
                 {s.error&&<div className="text-xs text-amber-700">{s.error}</div>}
-                {s.state==="recording"&&s.id!==active.current?.session.id&&<button className={control+" text-amber-700"} onClick={()=>void recover(s)}>Recover</button>}
+                {s.state==="recording"&&phase==="idle"&&<button className={control+" text-amber-700"} onClick={()=>void recover(s)}>Recover</button>}
                 {s.state!=="recording"&&s.bytes>0&&<div className="flex flex-wrap">
                   {!s.localAudioRemoved&&<button className={control+" text-blue-700"} onClick={()=>void exportFile(s,false)}>Export audio</button>}
                   {!s.syncedEventsBytes&&<button className={control+" text-blue-700"} onClick={()=>void exportFile(s,true)}>Export activity log</button>}

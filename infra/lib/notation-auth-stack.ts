@@ -1,5 +1,6 @@
 import { Secret } from "aws-cdk-lib/aws-secretsmanager";
 import { secureHeaders, protectApi } from "./security-controls";
+import {processingConfig,RehearsalProcessing} from "./rehearsal-processing";
 import { LogGroup, RetentionDays } from "aws-cdk-lib/aws-logs";
 import * as path from "path";
 import { CfnOutput, Duration, RemovalPolicy, Stack, StackProps } from "aws-cdk-lib";
@@ -74,6 +75,7 @@ export class NotationAuthStack extends Stack {
 
     // Separate private archive, never a web origin. Account/session object
     // names are derived by the authenticated backup handler.
+    const processing=processingConfig(this);
     const recordings = new Bucket(this, "RehearsalBucket", {
       bucketName: "notation-charts-rehearsals-" + this.account + "-" + this.region + suffix,
       blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
@@ -83,7 +85,7 @@ export class NotationAuthStack extends Stack {
       cors: [{
         allowedOrigins: [...new Set([...appOrigins, "https://charts.collisionstorm.com"])],
         allowedMethods: [HttpMethods.PUT, HttpMethods.GET],
-        allowedHeaders: ["content-type", "if-none-match", "x-amz-content-sha256"],
+        allowedHeaders: ["content-type", "if-none-match", "x-amz-content-sha256",...(processing?["x-amz-meta-charts-capture"]:[])],
         exposedHeaders: ["ETag"],
         maxAge: 300,
       }],
@@ -124,7 +126,11 @@ export class NotationAuthStack extends Stack {
       },
     });
     table.grantReadWriteData(fn);
-    fn.addToRolePolicy(new PolicyStatement({actions:["s3:PutObject","s3:GetObject"],resources:[recordings.arnForObjects("accounts/*")]}));
+    if(processing){
+      fn.addToRolePolicy(new PolicyStatement({actions:["s3:PutObject"],resources:[recordings.arnForObjects("accounts/*/rehearsals/*")]}));
+      fn.addToRolePolicy(new PolicyStatement({actions:["s3:GetObject"],resources:[recordings.arnForObjects("accounts/*")]}));
+      new RehearsalProcessing(this,fn,table,recordings,processing);
+    }else fn.addToRolePolicy(new PolicyStatement({actions:["s3:PutObject","s3:GetObject"],resources:[recordings.arnForObjects("accounts/*")]}));
     sessions.grantReadWriteData(fn);
     Secret.fromSecretNameV2(this, "OAuthClientSecret", "NotationApp/oauth42/client-secret").grantRead(fn);
     legacyTable.grantReadData(fn);

@@ -1,24 +1,19 @@
-import {createHash} from "node:crypto";
-import {GetCommand,PutCommand,QueryCommand} from "@aws-sdk/lib-dynamodb";
+import {GetCommand,PutCommand,QueryCommand,TransactWriteCommand} from "@aws-sdk/lib-dynamodb";
 import {ddb,TABLE} from "./ddb";
-import {rehearsalBackup,validateBackup,verifiedActivitySize} from "./rehearsal-backup";
+import {listeningReadUrl,recordingOwner,rehearsalBackup,verifiedActivitySize} from "./rehearsal-backup";
+import {confirmCapture,enabledOwner,jobKey,jobsTable,readJob,reportDetails,reportKey,reportPartition,takeId as groupPattern} from "./rehearsal-capture";
 import {RequestError} from "./security";
 
-const pkFor=(sub:string)=>"REHEARSAL_REPORTS#"+createHash("sha256").update(sub).digest("hex");
-const groupPattern=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const pkFor=(sub:string)=>reportPartition(recordingOwner(sub));
 export async function saveRehearsalReceipt(sub:string,id:string,body:Record<string,unknown>) {
   if(body.reportReceipt!==true||Object.keys(body).some(k=>!["reportReceipt","bytes","mimeType","startedAt","endedAt","rehearsalId"].includes(k)))
     throw new RequestError(400,"Unexpected report receipt field.");
-  const {startedAt,endedAt,rehearsalId}=body;
-  if(typeof startedAt!=="number"||typeof endedAt!=="number"||!Number.isSafeInteger(startedAt)||!Number.isSafeInteger(endedAt)||
-    startedAt<=0||endedAt<startedAt||endedAt> Date.now()+24*60*60*1000||
-    (rehearsalId!==undefined&&(typeof rehearsalId!=="string"||!groupPattern.test(rehearsalId))))
-      throw new RequestError(400,"Invalid report details.");
+  const details=reportDetails(id,body),owner=recordingOwner(sub);
+  const job=await readJob(owner,details.id);
+  if(job)return confirmCapture(job,details);
   const audio={kind:"audio",bytes:body.bytes,mimeType:body.mimeType,verifyOnly:true};
-  const spec=validateBackup(id,audio);
   const [,eventsBytes]=await Promise.all([rehearsalBackup(sub,id,audio),verifiedActivitySize(sub,id)]);
-  const report={id:id.toLowerCase(),startedAt,endedAt,bytes:spec.bytes,mimeType:spec.mimeType,eventsBytes,
-    ...(typeof rehearsalId==="string"?{rehearsalId:rehearsalId.toLowerCase()}:{})};
+  const report={...details,eventsBytes};
   // One idempotent row per authenticated owner and take. Never read another
   // partition, store presigned URLs, or enumerate objects in S3.
   // Retries must not move a verified take to a different rehearsal or
@@ -35,11 +30,18 @@ export async function saveRehearsalReceipt(sub:string,id:string,body:Record<stri
     values[":group"]=report.rehearsalId; same.push("#group = :group");
   } else same.push("attribute_not_exists(#group)");
   try {
-    await ddb.send(new PutCommand({TableName:TABLE,Item:{pk:pkFor(sub),sk:report.id,...report},
-      ConditionExpression:"attribute_not_exists(#pk) OR ("+same.join(" AND ")+")",
-      ExpressionAttributeNames:names,ExpressionAttributeValues:values}));
+    const write={TableName:TABLE,Item:{...reportKey(owner,report.id),...report},
+      ConditionExpression:"attribute_not_exists(#pk) OR (attribute_not_exists(#origin) AND "+same.join(" AND ")+")",
+      ExpressionAttributeNames:{...names,"#origin":"origin"},ExpressionAttributeValues:values};
+    // A legacy client racing registration cannot steal a pending take.
+    if(enabledOwner(owner)){
+      await ddb.send(new TransactWriteCommand({TransactItems:[
+        {ConditionCheck:{TableName:jobsTable(),Key:jobKey(owner,report.id),ConditionExpression:"attribute_not_exists(pk)"}},
+        {Put:write},
+      ]}));
+    }else await ddb.send(new PutCommand(write));
   } catch(error) {
-    if((error as {name?:string})?.name==="ConditionalCheckFailedException")
+    if(["ConditionalCheckFailedException","TransactionCanceledException"].includes((error as Error).name))
       throw new RequestError(409,"This take is already indexed with different report details.");
     throw error;
   }
@@ -52,11 +54,21 @@ export async function listRehearsalReceipts(sub:string, cursor?:string) {
     KeyConditionExpression:"pk = :owner",ExpressionAttributeValues:{":owner":pk},Limit:100,
     ...(cursor?{ExclusiveStartKey:{pk,sk:cursor.toLowerCase()}}:{})}));
   return {
-    reports:(result.Items??[]).map(({id,startedAt,endedAt,bytes,mimeType,eventsBytes,rehearsalId})=>({
+    ...(enabledOwner(recordingOwner(sub))?{automaticReports:true}:{}),
+    reports:(result.Items??[]).map(({id,startedAt,endedAt,bytes,mimeType,eventsBytes,rehearsalId,origin,processing})=>({
       id,startedAt,endedAt,bytes,mimeType,eventsBytes,...(rehearsalId?{rehearsalId}:{}),
+      ...(origin==="capture-v1"&&processing?{processing}:{}),
     })),
     ...(result.LastEvaluatedKey?{cursor:result.LastEvaluatedKey.sk}:{}),
   };
+}
+
+export async function readListeningCopy(sub:string,id:string,body:Record<string,unknown>){
+  if(body.listeningCopy!==true||Object.keys(body).length!==1)throw new RequestError(400,"Unexpected listening copy field.");
+  const receipt=await readOwnedRehearsalReceipt(sub,id);
+  if(receipt.origin!=="capture-v1"||receipt.processing?.status!=="ready")
+    throw new RequestError(404,"This listening copy is not ready.");
+  return listeningReadUrl(sub,id);
 }
 
 export async function readOwnedRehearsalReceipt(sub:string,id:string){
