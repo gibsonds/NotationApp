@@ -13,7 +13,8 @@ import {watchRehearsalPeaks} from "@/lib/rehearsal-peaks";
 import {getSongs} from "@/lib/song-bank";
 import {getSets} from "@/lib/song-sets";
 import {OpenStandaloneRehearsalEvent,rehearsalPlans} from "@/lib/rehearsal-plan";
-import {discoverRehearsalInputs,missingRehearsalInput,rehearsalAudioConstraints,type RehearsalInput} from "@/lib/rehearsal-input";
+import {discoverRehearsalInputs,missingRehearsalInput,rehearsalAudioConstraints,type RehearsalInput,type RehearsalInputMode} from "@/lib/rehearsal-input";
+import {checkRecordedInput,checkMatchesMode,describeInputCheck,prepareRecordingInput,type InputCheck,type PreparedInput} from "@/lib/rehearsal-input-check";
 import {shareWaveform} from "@/lib/shared-rehearsal-report";
 import RehearsalShare from "@/components/RehearsalShare";
 import RehearsalReview from "@/components/RehearsalReview";
@@ -96,6 +97,14 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   const [input,setInput]=useState<RehearsalInput>();
   const [inputs,setInputs]=useState<RehearsalInput[]>([]);
   const [inputSetup,setInputSetup]=useState(false);
+  const [inputMode,setInputMode]=useState<RehearsalInputMode>("mono");
+  const [testBusy,setTestBusy]=useState(false);
+  const [testResult,setTestResult]=useState<{owner:string;deviceId:string;mode:RehearsalInputMode;check?:InputCheck;error?:string}>();
+  const [allowUnverified,setAllowUnverified]=useState(false);
+  const checkedInput=testResult?.owner===owner&&testResult.deviceId===(input?.id??"")&&testResult.mode===inputMode?testResult:undefined;
+  const testPassed=checkMatchesMode(checkedInput?.check,inputMode);
+  const inputReady=inputMode.startsWith("center-")?testPassed:(inputMode==="mono"&&!checkedInput)||testPassed||allowUnverified;
+  const invalidateInput=()=>{setTestResult(undefined);setAllowUnverified(false);};
   const choosingInput=useRef(false);
   const plans=owner&&open&&phase==="idle"?rehearsalPlans(getSongs(),getSets()):[];
   const selectedPlan=plans.find(p=>p.key===planKey)?.plan;
@@ -259,6 +268,32 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
     window.addEventListener(OpenStandaloneRehearsalEvent,enterStandalone);
     return ()=>window.removeEventListener(OpenStandaloneRehearsalEvent,enterStandalone);
   },[]);
+  useEffect(()=>{
+    const media=navigator.mediaDevices;
+    const changed=()=>{setTestResult(undefined);setAllowUnverified(false);};
+    changed();media?.addEventListener?.("devicechange",changed);
+    return ()=>media?.removeEventListener?.("devicechange",changed);
+  },[owner]);
+  const testMicrophone=async()=>{
+    const account=currentOwner(),media=navigator.mediaDevices,deviceId=input?.id??"",mode=inputMode;
+    if(!account||!consent||choosingInput.current||active.current||starting.current||!media?.getUserMedia)return;
+    choosingInput.current=true;setInputSetup(true);setTestBusy(true);setError("");setNotice("");invalidateInput();
+    let raw:MediaStream|undefined,prepared:PreparedInput|undefined;
+    try {
+      raw=await media.getUserMedia(rehearsalAudioConstraints(deviceId,mode));
+      const received=raw.getAudioTracks()[0]?.getSettings?.().deviceId;
+      if(deviceId&&received&&received!==deviceId)throw new Error("The browser did not use the selected microphone.");
+      if(!mounted.current||currentOwner()!==account)throw new Error("Microphone test cancelled.");
+      prepared=await prepareRecordingInput(raw,mode);
+      const check=await checkRecordedInput(prepared.stream);
+      if(mounted.current&&currentOwner()===account)setTestResult({owner:account,deviceId,mode,check});
+    }catch(e){
+      if(mounted.current&&currentOwner()===account)setTestResult({owner:account,deviceId,mode,error:errorText(e)});
+    }finally{
+      prepared?.close();raw?.getTracks().forEach(t=>t.stop());
+      choosingInput.current=false;if(mounted.current){setInputSetup(false);setTestBusy(false);}
+    }
+  };
   const chooseMicrophone=async()=>{
     const account=currentOwner(),media=navigator.mediaDevices;
     if(!account||choosingInput.current||active.current||starting.current)return;
@@ -268,7 +303,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
     if(media.getSupportedConstraints?.().deviceId!==true){
       setNotice("Choose the microphone in your system settings. This browser does not let Charts pick it.");return;
     }
-    choosingInput.current=true;setInputSetup(true);setError("");setNotice("");
+    choosingInput.current=true;setInputSetup(true);setError("");setNotice("");invalidateInput();
     try {
       const choices=await discoverRehearsalInputs(media);
       if(mounted.current&&currentOwner()===account){
@@ -298,7 +333,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
   },[phase]);
 
   const start=async(rehearsalId?:string)=>{
-    if(starting.current || active.current || choosingInput.current || !consent) return;
+    if(starting.current || active.current || choosingInput.current || !consent || !inputReady) return;
     const account=currentOwner();
     if(!account){setError("Open your signed-in songbook first.");return;}
     if(!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder==="undefined"){
@@ -308,19 +343,21 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
     const plannedSet=rehearsalId?sessions.find(s=>s.owner===account&&s.rehearsalId===rehearsalId&&s.plannedSet)?.plannedSet:selectedPlan;
     starting.current=true;
     setPhase("starting");setOutsideChart(false);setError("");setNotice("");setElapsed(0);setCaptureWarning("");setChannelWarning("");setChannelInfo("");setChannelSignal("");setCaptureFailed(false);
-    let stream:MediaStream|undefined;
+    let stream:MediaStream|undefined,prepared:PreparedInput|undefined;
     let created:RehearsalSession|undefined;
     try {
-      stream=await navigator.mediaDevices.getUserMedia(rehearsalAudioConstraints(inputId));
+      stream=await navigator.mediaDevices.getUserMedia(rehearsalAudioConstraints(inputId,inputMode));
       const track=stream.getAudioTracks?.()[0];
       const settings=track?.getSettings?.();
       const reported=Number.isInteger(settings?.channelCount)&&settings!.channelCount!>0?settings!.channelCount:undefined;
       const received=settings?.deviceId;
-      const health=createCaptureHealth(reported,performance.now());
+      const health=createCaptureHealth(reported,performance.now(),inputMode,checkedInput?.check?.kind);
       if(inputId&&received&&received!==inputId)throw new Error("The browser did not use the selected microphone. Reconnect it or choose System default.");
       if(!mounted.current || currentOwner()!==account) throw new Error("Account changed; recording cancelled.");
       const mime=chooseRecordingMime(m=>MediaRecorder.isTypeSupported(m));
-      const recorder=new MediaRecorder(stream,{audioBitsPerSecond:160000,...(mime?{mimeType:mime}:{})});
+      prepared=await prepareRecordingInput(stream,inputMode);
+      if(!mounted.current||currentOwner()!==account)throw new Error("Account changed; recording cancelled.");
+      const recorder=new MediaRecorder(prepared.stream,{audioBitsPerSecond:160000,...(mime?{mimeType:mime}:{})});
       const baseMime=recorder.mimeType.split(";")[0] || mime?.split(";")[0] || "audio/webm";
       const session:RehearsalSession={id:crypto.randomUUID(),owner:account,rehearsalId:rehearsalId??crypto.randomUUID(),startedAt:Date.now(),mimeType:baseMime,
         bitrate:recorder.audioBitsPerSecond||160000,state:"recording",bytes:0,chunks:0,
@@ -377,15 +414,25 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
           if(active.current===a)wake=lock;else await lock.release();
         }catch{/* Recording stays available; wake lock is best effort. */}
       };
+      let suspendedSince:number|undefined;
       const checkHealth=()=>{
-        if(active.current!==a||recorder.state!=="recording")return;
+        if(active.current!==a||recorder.state!=="recording"){suspendedSince=undefined;return;}
+        // Do not continue recording an empty processed stream if iPadOS
+        // suspends its audio graph. Retain all earlier committed chunks.
+        if(!prepared?.running()&&!document.hidden){
+          suspendedSince??=performance.now();
+          if(mounted.current)setCaptureWarning("Centered input processing is suspended. Keep Charts open.");
+          if(performance.now()-suspendedSince>=5000&&!a.failure)fail("Centered input processing stopped. Earlier audio is retained; try native mono.");
+          return;
+        }
+        suspendedSince=undefined;
         const result=health.check(performance.now(),!!track?.muted,!!peaks);
         if(mounted.current){setCaptureWarning(result.warning);setChannelWarning(result.channelWarning);setChannelSignal(result.signal);}
         if(result.fatal&&!a.failure){
           fail(result.warning+" Saved audio is partial; start a new take after checking the input.");
         }
       };
-      const visibility=()=>{health.visibility(performance.now(),document.hidden);a.log({kind:"visibility",hidden:document.hidden});checkHealth();if(!document.hidden)void requestWake();};
+      const visibility=()=>{suspendedSince=undefined;health.visibility(performance.now(),document.hidden);a.log({kind:"visibility",hidden:document.hidden});checkHealth();if(!document.hidden)void requestWake();};
       const healthTimer=window.setInterval(checkHealth,1000);
       const scroll=(event:Event)=>{
         const target=event.target;
@@ -403,7 +450,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
       document.addEventListener("scroll",scroll,true);
       stream.getTracks().forEach(t=>{t.addEventListener("ended",ended);t.addEventListener("mute",checkHealth);t.addEventListener("unmute",checkHealth);});
       a.cleanup=()=>{
-        peaks?.stop();window.clearInterval(healthTimer);
+        peaks?.stop();prepared?.close();window.clearInterval(healthTimer);
         unsubscribe();
         document.removeEventListener("visibilitychange",visibility);
         document.removeEventListener("scroll",scroll,true);
@@ -441,15 +488,15 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
       recorder.start(CHUNK_INTERVAL_MS);
       a.origin=performance.now();
       health.resume(a.origin);health.visibility(a.origin,document.hidden);
-      peaks=watchRehearsalPeaks(a.stream,()=>a.recorder.state==="recording"?audioElapsed(a):null,(at,channels)=>health.meter(performance.now(),at,channels));
-      setChannelInfo(captureChannelText(reported));
+      peaks=watchRehearsalPeaks(prepared.stream,()=>a.recorder.state==="recording"?audioElapsed(a):null,(at,channels)=>health.meter(performance.now(),at,channels));
+      setChannelInfo(captureChannelText(reported,inputMode,checkedInput?.check?.kind));
       a.log(chartEvent());
       setConsent(false);setPhase("recording");setOpen(false);
       void requestWake();
     } catch(e) {
       const a=active.current;
       if(a){a.cleanup();active.current=null;}
-      stream?.getTracks().forEach(t=>t.stop());
+      prepared?.close();stream?.getTracks().forEach(t=>t.stop());
       if(created)await putSession({...created,state:"interrupted",endedAt:Date.now(),error:errorText(e)}).catch(()=>{});
       if(mounted.current){setError(inputId&&missingRehearsalInput(e)?"The selected microphone is unavailable. Reconnect it or choose System default. Nothing was recorded.":errorText(e));setPhase("idle");}
     } finally{starting.current=false;}
@@ -546,7 +593,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
             </label>
             <div className="flex flex-wrap items-end gap-1.5">
               <label className="min-w-32 flex-1 text-sm font-medium">Microphone
-                <select value={input?.id??""} onChange={e=>setInput(inputs.find(d=>d.id===e.target.value))}
+                <select value={input?.id??""} onChange={e=>{setInput(inputs.find(d=>d.id===e.target.value));invalidateInput();}}
                   disabled={inputSetup} className="mt-1 min-h-11 w-full rounded border border-gray-300 bg-white px-2">
                   <option value="">System default</option>
                   {input&&!inputs.some(d=>d.id===input.id)&&<option value={input.id}>{input.label} (unavailable)</option>}
@@ -554,7 +601,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
                 </select>
               </label>
               <button type="button" className={control+" border border-gray-300"} disabled={inputSetup||combinedBusy}
-                onClick={()=>void chooseMicrophone()}>{inputSetup?"Getting microphones…":inputs.length?"Refresh microphones":"Choose microphone"}</button>
+                onClick={()=>void chooseMicrophone()}>{inputSetup&&!testBusy?"Getting microphones…":inputs.length?"Refresh microphones":"Choose microphone"}</button>
             </div>
             <fieldset className="rounded-lg border border-gray-200 px-3 pb-2">
               <legend className="px-1 text-sm font-medium">Before you start</legend>
@@ -564,9 +611,30 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
             <label className="flex items-center gap-2 min-h-11 text-sm"><input type="checkbox" checked={logActivity} onChange={e=>setLogActivity(e.target.checked)}/> Record chart activity for later alignment</label>
             <label className="flex items-center gap-2 min-h-11 text-sm"><input type="checkbox" checked={keepAwake} onChange={e=>setKeepAwake(e.target.checked)}/> Keep screen awake (if supported)</label>
             </fieldset>
-            {continuingId&&<button className={control+" bg-red-600 text-white w-full disabled:opacity-50"} disabled={!consent||combinedBusy||inputSetup}
+            <fieldset className="rounded-lg border border-gray-200 px-3 pb-2 space-y-1">
+              <legend className="px-1 text-sm font-medium">Audio input format</legend>
+              <label className="block text-sm font-medium">Recording mode
+                <select value={inputMode} onChange={e=>{setInputMode(e.target.value as RehearsalInputMode);invalidateInput();}}
+                  disabled={inputSetup} className="mt-1 min-h-11 w-full rounded border border-gray-300 bg-white px-2">
+                  <option value="mono">Native mono (recommended)</option>
+                  <option value="stereo">Native stereo</option>
+                  <option value="center-left">Center left input (processed)</option>
+                  <option value="center-right">Center right input (processed)</option>
+                </select>
+              </label>
+              <p className="text-xs text-gray-600">{inputMode==="mono"?"Request one centered channel directly from the browser. Test the encoded result, especially on iPad: browsers may ignore channel requests.":inputMode==="stereo"?"Requires a successful two-channel test clip, or explicit unverified-input override. Move sound from left to right during the test.":"Fallback only: duplicate the selected input channel to both sides. Requires a successful test each time the input changes. Native capture is preferable for long recordings."}</p>
+              <button type="button" className={control+" border border-gray-300 disabled:opacity-50"} disabled={!consent||inputSetup||combinedBusy} onClick={()=>void testMicrophone()}>{testBusy?"Testing… speak or tap each side":"Test microphone (3 seconds)"}</button>
+              <p className="text-xs text-gray-600">The test records and checks a short clip on this device, then discards it. It does not save or upload a take. Consent is required.</p>
+              {!checkedInput&&!testBusy&&<p className="text-xs font-medium text-amber-800">Encoded input not yet tested.</p>}
+              {checkedInput?.check&&<p role="status" className={"text-sm "+(testPassed?"text-green-800":"text-amber-800")}>{describeInputCheck(checkedInput.check)}</p>}
+              {checkedInput?.error&&<p role="alert" className="text-sm text-amber-800">Test unavailable: {checkedInput.error}</p>}
+              {!testPassed&&(inputMode==="stereo"||checkedInput&&inputMode==="mono")&&<label className="flex min-h-11 items-center gap-2 text-sm">
+                <input type="checkbox" checked={allowUnverified} onChange={e=>setAllowUnverified(e.target.checked)}/> Record native input anyway (audio format unverified; may need centering later)
+              </label>}
+            </fieldset>
+            {continuingId&&<button className={control+" bg-red-600 text-white w-full disabled:opacity-50"} disabled={!consent||combinedBusy||inputSetup||!inputReady}
               onClick={()=>void start(continuingId)}>Start another take in this rehearsal</button>}
-            <button className={control+(continuingId?" border":" bg-red-600 text-white")+" w-full disabled:opacity-50"} disabled={!consent||combinedBusy||inputSetup} onClick={()=>void start()}>● {continuingId?"Start a new rehearsal":"Start rehearsal"}</button>
+            <button className={control+(continuingId?" border":" bg-red-600 text-white")+" w-full disabled:opacity-50"} disabled={!consent||combinedBusy||inputSetup||!inputReady} onClick={()=>void start()}>● {continuingId?"Start a new rehearsal":"Start rehearsal"}</button>
           </>}
           {activeNow&&<p className="text-xs text-gray-600">{channelInfo} {channelSignal}</p>}
           {activeNow&&<div className="flex flex-wrap gap-2"><button className={control+" bg-gray-100"} disabled={phase==="stopping"} onClick={togglePause}>{phase==="paused"?"Resume":"Pause"}</button><button className={control+" bg-red-600 text-white"} disabled={phase==="stopping"} onClick={stop}>Stop &amp; save</button><button className={control+" bg-gray-100"} disabled={phase!=="recording"} onClick={()=>void mark().then(saved=>{if(saved)setNotice("Spot marked.");})}>Mark this spot</button><button className={control+" bg-gray-100"} disabled={phase!=="recording"} aria-pressed={outsideChart} onClick={toggleOutsideChart}>{outsideChart?"Back in Charts":"Using outside chart"}</button></div>}
@@ -591,7 +659,7 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
               {takes.map((s,i)=><div key={s.id} className="border-t py-1">
                 <div className="text-xs text-gray-600">Take {i+1} · {(s.bytes/1e6).toFixed(1)} MB · {s.state==="recording"?"Unfinished":s.syncedEventsBytes?"Synced report":s.localAudioRemoved?"Device audio removed":"Saved on this device"}{uploading===s.id?" · Uploading…":s.reportSynced?" · Private report ready":s.cloud==="saved"?" · Backed up to S3":" · Not backed up"}</div>
                 {s.state==="interrupted"&&<div className="text-xs font-medium text-amber-800">Partial or interrupted take</div>}
-                {s.captureHealth&&<div className="text-xs text-gray-600">{captureChannelText(s.captureHealth.reportedChannels)} Last saved chunk received at rehearsal clock {elapsedLabel(s.captureHealth.lastCommittedMs??0)} (not measured audio duration).</div>}
+                {s.captureHealth&&<div className="text-xs text-gray-600">{captureChannelText(s.captureHealth.reportedChannels,s.captureHealth.inputMode,s.captureHealth.inputTest)} Last saved chunk received at rehearsal clock {elapsedLabel(s.captureHealth.lastCommittedMs??0)} (not measured audio duration).</div>}
                 {s.captureHealth?.channelWarning&&<div className="text-xs text-amber-700">{s.captureHealth.channelWarning}</div>}
                 {s.error&&<div className="text-xs text-amber-700">{s.error}</div>}
                 {s.state==="recording"&&s.id!==active.current?.session.id&&<button className={control+" text-amber-700"} onClick={()=>void recover(s)}>Recover</button>}

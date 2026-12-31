@@ -33,3 +33,14 @@ it("warns separately for a persistently silent stereo channel but not mono or qu
   expect(captureDurationMismatch(4853000,969000)).toBe(true);
   expect(captureDurationMismatch(60000,59000)).toBe(false);
 });
+it("does not suppress a one-sided stereo input when browser channel count is unknown",()=>{
+  const h=createCaptureHealth(undefined,0,"stereo","stereo");
+  for(let t=0;t<=6000;t+=250)h.meter(t,t,[.1,0]);
+  expect(h.check(6000,false,true)).toMatchObject({channelWarning:expect.stringContaining("channel 2"),signal:"L: signal · R: no recent signal"});
+  expect(h.snapshot()).toMatchObject({requestedChannels:2,inputMode:"stereo",inputTest:"stereo"});
+  expect(captureChannelText(undefined,"mono")).toContain("Requested native mono");
+  const mono=createCaptureHealth(undefined,0,"mono");
+  for(let t=0;t<=6000;t+=250)mono.meter(t,t,[.1,0]);
+  expect(mono.check(6000,false,true).channelWarning).toBe("");
+  expect(mono.snapshot().requestedChannels).toBe(1);
+});

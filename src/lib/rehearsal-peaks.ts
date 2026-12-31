@@ -49,7 +49,9 @@ export function watchRehearsalPeaks(stream:MediaStream, elapsed:()=>number|null,
     // routing it to speakers or modifying the original recording.
     let channels:AnalyserNode[]|undefined;
     try {
-      if(stream.getAudioTracks()[0]?.getSettings?.().channelCount===2) {
+      // Missing getSettings().channelCount is common on iPad. Still probe
+      // both channels rather than silently skipping the diagnostic.
+      if(stream.getAudioTracks()[0]?.getSettings?.().channelCount!==1) {
         splitter=context.createChannelSplitter(2);source.connect(splitter);
         channels=Array.from({length:2},(_,index)=>{
           const meter=context!.createAnalyser();meter.fftSize=2048;

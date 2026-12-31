@@ -227,7 +227,7 @@ export default function RehearsalReview({session,initialMs,combined,takeNavigati
       {!combined&&(session.state==="interrupted"||syncedInterrupted||mismatch)&&<p role="alert" className="rounded-lg border border-amber-500 bg-amber-50 p-3 text-amber-950">
         <strong>Partial or interrupted recording.</strong> {mismatch?`Audio is ${reviewTime(duration*1000)}, while the rehearsal activity clock reached ${reviewTime(stop!)}. Activity timestamps beyond or across a capture gap are not verified listening positions.`:"Capture was interrupted; check the saved audio before relying on it."} {captureHealth?.warning}
       </p>}
-      {!combined&&captureHealth&&<p className="text-xs text-slate-600">{captureChannelText(captureHealth.reportedChannels)} Last saved chunk received at rehearsal clock {reviewTime(captureHealth.lastCommittedMs??0)} (not measured duration). {captureHealth.channelWarning}</p>}
+      {!combined&&captureHealth&&<p className="text-xs text-slate-600">{captureChannelText(captureHealth.reportedChannels,captureHealth.inputMode,captureHealth.inputTest)} Last saved chunk received at rehearsal clock {reviewTime(captureHealth.lastCommittedMs??0)} (not measured duration). {captureHealth.channelWarning}</p>}
       {sharing?.(duration*1000,session.waveformPeaks??syncedPeaks)}
       <section aria-label="Songs played and spoken comments" className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
         <h2 className="font-semibold">Songs played</h2>
