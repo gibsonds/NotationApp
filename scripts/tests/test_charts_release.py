@@ -11,7 +11,7 @@ FEATURES = {'multiBookInvites': False, 'verifiedEmail': False}
 
 
 def function(version=None):
-    value = {'FunctionArn': r.FUNCTION_ARN, 'Runtime': 'nodejs22.x', 'Handler': 'index.handler',
+    value = {'FunctionArn': r.FUNCTION_ARN, 'Runtime': 'nodejs24.x', 'Handler': 'index.handler',
              'Role': 'execution-role', 'RevisionId': 'revision', 'CodeSha256': 'old-code',
              'Environment': {'Variables': {'COOKIE_SESSIONS': '1', 'APP_ORIGINS': r.ORIGIN}}, 'Version': '$LATEST',
              'State': 'Active', 'LastUpdateStatus': 'Successful'}
@@ -34,6 +34,20 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(workflow.count('"$RELEASE_SHA" == "$GITHUB_SHA"'), 2)
         for part in workflow.split('steps:')[1:]:
             self.assertLess(part.index('"$RELEASE_SHA" == "$GITHUB_SHA"'), part.index('actions/checkout@'))
+
+    def test_runtime_pins_match_infrastructure_and_release_build(self):
+        root = Path(__file__).parents[2]
+        for name in ('notation-stack.ts', 'notation-auth-stack.ts'):
+            stack = (root/'infra/lib'/name).read_text()
+            self.assertIn('runtime: Runtime.NODEJS_24_X', stack)
+            self.assertIn('target: "node24"', stack)
+        build = (root/'scripts/build-charts-release.sh').read_text()
+        self.assertIn('--target=node24 ', build)
+        self.assertNotIn('--target=node22 ', build)
+        for name in ('charts-release.yml', 'security.yml', 'test.yml'):
+            workflow = (root/'.github/workflows'/name).read_text()
+            self.assertRegex(workflow, r"node-version:\s*['\"]24['\"]")
+            self.assertNotRegex(workflow, r"node-version:\s*['\"]22['\"]")
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -94,6 +108,8 @@ class ReleaseTests(unittest.TestCase):
             (('sts','get-caller-identity'),['Arn'],f'arn:aws:sts::{r.ACCOUNT}:assumed-role/Other/synthetic'),
             (('lambda','get-function-configuration'),['FunctionArn'],'wrong'),
             (('lambda','get-function-configuration'),['Runtime'],'nodejs20.x'),
+            (('lambda','get-function-configuration'),['Runtime'],'nodejs22.x'),
+            (('lambda','get-function-configuration'),['Runtime'],'nodejs26.x'),
             (('lambda','get-function-configuration'),['Handler'],'other.handler'),
             (('lambda','get-function-configuration'),['Version'],'1'),
             (('lambda','get-function-configuration'),['State'],'Pending'),

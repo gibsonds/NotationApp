@@ -19,7 +19,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-./infra/node_modules/.bin/esbuild infra/lambda/handler-auth.ts --bundle --platform=node --target=node22 --format=cjs --minify --outfile="$BUILD_TEMP/index.js"
+./infra/node_modules/.bin/esbuild infra/lambda/handler-auth.ts --bundle --platform=node --target=node24 --format=cjs --minify --outfile="$BUILD_TEMP/index.js"
 python3 - "$BUILD_TEMP/index.js" <<'PY'
 import sys, zipfile
 from pathlib import Path

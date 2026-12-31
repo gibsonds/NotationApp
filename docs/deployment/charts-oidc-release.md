@@ -76,7 +76,7 @@ site changes if this coverage is absent or ambiguous.
 5. Read the run result and exact-commit live verification. A failed or uncertain
    operation needs inspection; do not blindly re-run a production write.
 
-The build job has no OIDC permission. It installs the lockfiles on Node 22, runs
+The build job has no OIDC permission. It installs the lockfiles on Node 24, runs
 full tests, type checking, infrastructure compilation, static hardening tests,
 root/infrastructure dependency audits, and builds the authenticated backend plus
 static frontend. No CDK synth/deploy or unrelated site release runs. The release
