@@ -26,7 +26,7 @@ import SongbookInviteFlow from "@/components/SongbookInviteFlow";
 import ApiKeyModal from "@/components/ApiKeyModal";
 import JoinSongbookModal from "@/components/JoinSongbookModal";
 import PerformView from "@/components/PerformView";
-import {OpenStandaloneRehearsalEvent} from "@/lib/rehearsal-plan";
+import {OpenRehearsalManagerEvent,OpenStandaloneRehearsalEvent} from "@/lib/rehearsal-plan";
 import RehearsalRecorder from "@/components/RehearsalRecorder";
 import type { RehearsalMarker, RehearsalPerformControls } from "@/lib/rehearsal-recording";
 import { rehearsalChartOwner, rehearsalChartTarget, subscribeRehearsalChartJump, type RehearsalChartDestination } from "@/lib/rehearsal-chart-jump";
@@ -1172,6 +1172,8 @@ export default function Home() {
           onSets={() => setSongLibrary("sets")}
           onRehearsal={!AUTH_ENABLED||inviteAuth.status==="signed-in"&&!!inviteAuth.verifiedAccount&&!!inviteAuth.activeSongbookId
             ?()=>window.dispatchEvent(new Event(OpenStandaloneRehearsalEvent)):undefined}
+          onManageRehearsals={!AUTH_ENABLED||inviteAuth.status==="signed-in"&&!!inviteAuth.verifiedAccount&&!!inviteAuth.activeSongbookId
+            ?()=>window.dispatchEvent(new Event(OpenRehearsalManagerEvent)):undefined}
           onEditTrace={() => setEditTraceOpen(true)}
           onSendFeedback={() => setFeedbackOpen(true)}
           onApiKeys={() => setApiKeysOpen(true)}

@@ -34,6 +34,7 @@ interface MenuBarProps {
   onMySongs?: () => void;
   onSets?: () => void;
   onRehearsal?: () => void;
+  onManageRehearsals?: () => void;
   onSendFeedback?: () => void;
   onApiKeys?: () => void;
   onEditTrace?: () => void;
@@ -131,7 +132,7 @@ function MenuDropdown({ label, items, isOpen, onToggle, onClose, onItemClick }: 
 export default function MenuBar({
   zoom, onZoomChange, onPrint, onOpenAutosave, onForcePushCloud,
   onExportAllSongs, onImportSongbook, onResetAndPullFromCloud,
-  onPasteLyrics, onMySongs, onSets, onRehearsal, onApiKeys, onEditTrace,
+  onPasteLyrics, onMySongs, onSets, onRehearsal, onManageRehearsals, onApiKeys, onEditTrace,
   onToggleSidebar, sidebarOpen, onSendFeedback,
 }: MenuBarProps) {
   const {
@@ -549,6 +550,9 @@ export default function MenuBar({
 
         {onRehearsal&&<button type="button" onClick={()=>{closeMenu();onRehearsal();}}
           className="min-h-11 rounded px-3 text-xs font-semibold text-rose-200 hover:bg-white/10 focus:outline-none focus:ring-2 focus:ring-blue-500">Record rehearsal</button>}
+
+        {onManageRehearsals&&<button type="button" onClick={()=>{closeMenu();onManageRehearsals();}}
+          className="min-h-11 rounded px-3 text-xs font-semibold text-blue-200 hover:bg-white/10 focus:outline-none focus:ring-2 focus:ring-blue-500">Rehearsals</button>}
 
         <AccountStatus />
 

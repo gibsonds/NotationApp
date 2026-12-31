@@ -3,6 +3,7 @@ import {readPerformSetlist} from "./perform-setlist";
 import type {SongBankEntry} from "./song-bank";
 import type {SongSet} from "./song-sets";
 
+export const OpenRehearsalManagerEvent="charts-open-rehearsal-manager";
 export const OpenStandaloneRehearsalEvent="charts-open-standalone-rehearsal";
 export const plannedRehearsalSchema=z.object({
   title:z.string().trim().min(1).max(240),
