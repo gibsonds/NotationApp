@@ -523,12 +523,14 @@ export default function RehearsalRecorder({ onMarkerReady,onControlsReady,perfor
       {activeNow&&(captureWarning||channelWarning)&&<div role="alert" className="mb-2 max-w-[min(22rem,calc(100vw-2rem))] rounded-lg border-2 border-amber-600 bg-amber-100 px-3 py-2 text-sm font-semibold text-amber-950 shadow-lg">
         {captureWarning&&<div>{captureWarning}</div>}{channelWarning&&<div>{channelWarning}</div>}
       </div>}
-      {activeNow&&!open&&channelInfo&&<p className="mb-1 max-w-[min(22rem,calc(100vw-2rem))] rounded bg-gray-900 px-2 py-1 text-xs text-white">{channelInfo} {channelSignal}</p>}
+      {/* Non-warning microphone diagnostics are available in the
+          recorder panel; keep the chart and navigation unobstructed. */}
     </div>
     {/* In Edit, leave the feedback button below this launcher. In Perform,
-        leave the one-tap recording controls above it and the pager below. */}
+        leave the recorder dock above it and the pager below. On narrow
+        screens stack the clock above the centered auto-scroll control. */}
     <div className={`print-hide fixed right-[max(0.75rem,env(safe-area-inset-right))] z-[60] flex flex-col items-end ${performMode
-      ? "bottom-[calc(4rem+env(safe-area-inset-bottom))]"
+      ? "bottom-[calc(8.5rem+env(safe-area-inset-bottom))] sm:bottom-[calc(4rem+env(safe-area-inset-bottom))]"
       : "bottom-[calc(6rem+env(safe-area-inset-bottom))]"}`}>
       {open&&(
         <section id="rehearsal-recorder-panel" aria-label="Rehearsal recorder" className="mb-2 w-[min(440px,calc(100dvw-max(0.75rem,env(safe-area-inset-left))-max(0.75rem,env(safe-area-inset-right))))] max-h-[min(65dvh,calc(100dvh-10rem-env(safe-area-inset-bottom)-env(safe-area-inset-top)))] overflow-y-auto bg-white text-gray-900 shadow-2xl border border-gray-200 rounded-xl p-4 space-y-3">
