@@ -1,7 +1,10 @@
 "use client";
-import {useState} from "react";
+import {useEffect,useRef,useState} from "react";
 import {browserRequestHeaders,COOKIE_SESSIONS,getAccessToken,getSnapshot} from "@/lib/auth";
 import {parseSharedCues,sharedCueLabels,type SharedCue,type SharedWaveform} from "@/lib/shared-rehearsal-report";
+import {loadTakeAudio} from "@/lib/rehearsal-cloud";
+import {inspectListeningCopy} from "@/lib/rehearsal-listening-copy";
+import {MAX_MEASURED_WAVEFORM_BYTES,measureListeningCopyWaveform} from "@/lib/listening-copy-waveform";
 import ListeningCopyShare from "@/components/ListeningCopyShare";
 import {reviewTime} from "@/lib/rehearsal-review";
 import type {RehearsalSession} from "@/lib/rehearsal-recording";
@@ -21,7 +24,13 @@ export default function RehearsalShare({takes,waveform}:{takes:RehearsalSession[
   const [preview,setPreview]=useState<Cue[]>();
   const [includeWaveform,setIncludeWaveform]=useState(false);
   const [previewWaveform,setPreviewWaveform]=useState<WaveChoice>();
-  const request=async (mode:"status"|"create"|"revoke",c:Cue[]=[] )=>{
+  const [waveTake,setWaveTake]=useState(first.id);
+  const [measured,setMeasured]=useState<{take:RehearsalSession;waveform:SharedWaveform}>();
+  const [waveConfirmed,setWaveConfirmed]=useState(false);
+  const [measuring,setMeasuring]=useState(false);
+  const waveAbort=useRef<AbortController|null>(null);
+  useEffect(()=>()=>waveAbort.current?.abort(),[]);
+  const request=async (mode:"status"|"create"|"revoke"|"waveform",c:Cue[]=[],wave?:{take:RehearsalSession;waveform:SharedWaveform})=>{
     const assertOwner=()=>{
       const auth=getSnapshot();
       if(auth.status!=="signed-in"||"account:"+auth.verifiedAccount?.sub!==first.owner)
@@ -34,7 +43,8 @@ export default function RehearsalShare({takes,waveform}:{takes:RehearsalSession[
       headers:{"content-type":"application/json",...(COOKIE_SESSIONS?browserRequestHeaders():{authorization:"Bearer "+token})},
       body:JSON.stringify({share:mode,group:first.rehearsalId??first.id,...(mode==="create"?{
         title,days,takeIds:takes.map(t=>t.id),cues:c,confirmed,...(previewWaveform?{waveforms:[previewWaveform]}:{}),
-      }:{})}),
+      }:mode==="waveform"&&wave?{takeId:wave.take.id,bytes:wave.take.bytes,mimeType:wave.take.mimeType,
+        waveform:wave.waveform,confirmed:waveConfirmed}:{})}),
     });
     assertOwner();
     if(!response.ok)throw new Error("Couldn’t update the share. Check your connection and try again.");
@@ -54,6 +64,31 @@ export default function RehearsalShare({takes,waveform}:{takes:RehearsalSession[
     }catch(e){setError(e instanceof Error?e.message:"Couldn’t update this share.");}
     finally{setBusy(false);}
   };
+  const prepareWaveform=async()=>{
+    const selected=takes.find(t=>t.id===waveTake);
+    if(busy||!selected||!expiresAt||selected.mimeType!=="audio/mp4")return;
+    if(selected.bytes>MAX_MEASURED_WAVEFORM_BYTES){setError("This take exceeds the 128 MiB waveform measurement limit. The existing link is unchanged.");return;}
+    const controller=new AbortController();waveAbort.current=controller;setMeasuring(true);
+    setBusy(true);setError("");setMessage("Loading the selected private take…");setMeasured(undefined);setWaveConfirmed(false);
+    try{
+      const blob=await loadTakeAudio(selected,AbortSignal.any([controller.signal,AbortSignal.timeout(240000)]));
+      const inspected=await inspectListeningCopy(new File([blob],"private-take.m4a",{type:"audio/mp4"}));
+      const waveform=await measureListeningCopyWaveform(inspected.audio,inspected.durationMs,p=>setMessage("Measuring this take locally… "+p+"%"),controller.signal);
+      setMeasured({take:selected,waveform});setMessage("");
+    }catch{setError("Couldn't safely measure this take's waveform. The existing link is unchanged.");setMessage("");}
+    finally{setBusy(false);waveAbort.current=null;setMeasuring(false);}
+  };
+  const updateWaveform=async()=>{
+    if(busy||!measured||!waveConfirmed||!expiresAt)return;
+    setBusy(true);setError("");setMessage("");
+    try{
+      const result=await request("waveform",[],measured);
+      if(result.active!==true||result.waveformUpdated!==true||result.expiresAt!==expiresAt)
+        throw new Error("Waveform update not verified.");
+      setMessage("Waveform updated on your existing link. The audio, timestamps and expiry are unchanged.");setMeasured(undefined);setWaveConfirmed(false);
+    }catch{setError("Could not verify the waveform update. Reopen sharing to check the active link.");}
+    finally{setBusy(false);}
+  };
   return <section aria-label="Share rehearsal" className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
     <button className={button} onClick={()=>{setOpen(!open);if(!open)void action("status");}} aria-expanded={open}>
       {open?"Hide sharing":"Share rehearsal"}
@@ -62,6 +97,25 @@ export default function RehearsalShare({takes,waveform}:{takes:RehearsalSession[
       <p className="text-sm">Anyone with the link can play the {takes.length===1?"full take":"full takes"} until it expires or you revoke it. The private activity log, notes, and chart links are not shared. Revoking stops new playback requests, but can’t retrieve audio someone already saved. Creating a link doesn’t send a message.</p>
       {expiresAt&&<div className="flex flex-wrap items-center gap-2"><p className="text-sm">Active link expires {new Date(expiresAt).toLocaleString()}.</p>
         <button className={button} disabled={busy} onClick={()=>void action("revoke")}>Revoke link</button></div>}
+      {expiresAt&&takes.some(t=>t.mimeType==="audio/mp4")&&<div className="space-y-2 rounded-md border p-3">
+        <h3 className="font-medium">Add waveform to existing link</h3>
+        <p className="text-sm">Measure the actual private M4A audio without replacing the link, audio, timestamps or expiration.</p>
+        {!measured&&<>
+          <label className="block text-sm">Take to measure
+            <select className="block min-h-11 border px-2" disabled={busy} value={waveTake} onChange={e=>setWaveTake(e.target.value)}>
+              {takes.map((t,i)=><option key={t.id} value={t.id} disabled={t.mimeType!=="audio/mp4"}>Take {i+1}</option>)}
+            </select>
+          </label>
+          <button className={button} disabled={busy||!takes.some(t=>t.id===waveTake&&t.mimeType==="audio/mp4")} onClick={()=>void prepareWaveform()}>Measure waveform</button>
+        </>}
+        {measuring&&<button className={button} onClick={()=>waveAbort.current?.abort()}>Cancel waveform measurement</button>}
+        {measured&&<>
+          <p className="text-sm">Measured {reviewTime(measured.waveform.audioDurationMs)} of the selected take.</p>
+          <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={waveConfirmed} disabled={busy} onChange={e=>setWaveConfirmed(e.target.checked)}/> Include these measured levels on my existing expiring link.</label>
+          <button className={button} disabled={busy||!waveConfirmed} onClick={()=>void updateWaveform()}>Update existing waveform</button>
+          <button className={button} disabled={busy} onClick={()=>{setMeasured(undefined);setWaveConfirmed(false);}}>Cancel</button>
+        </>}
+      </div>}
       {links&&<div className="flex flex-wrap items-center gap-2">
         <label className="min-w-0 flex-1 text-sm">Expiring link <input readOnly value={links} onFocus={e=>e.target.select()} className="block w-full border px-2 py-2"/></label>
         <button className={button} onClick={()=>void navigator.clipboard.writeText(links).then(()=>setMessage("Link copied.")).catch(()=>setMessage("Select and copy the link above."))}>Copy link</button>
@@ -88,7 +142,7 @@ export default function RehearsalShare({takes,waveform}:{takes:RehearsalSession[
         <button className={button} disabled={busy||!confirmed} onClick={()=>void action("create")}>{expiresAt?"Replace active link":"Create expiring link"}</button>
         <button className={button} disabled={busy} onClick={()=>setPreview(undefined)}>Back to edit</button>
       </div>}
-      <ListeningCopyShare source={first} waveform={takes.length===1?waveform:undefined}/>
+      <ListeningCopyShare source={first}/>
       {message&&<p className="text-sm" role="status">{message}</p>}
       {error&&<p className="text-sm text-amber-800" role="alert">{error}</p>}
     </>}

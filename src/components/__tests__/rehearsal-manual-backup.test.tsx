@@ -38,7 +38,7 @@ it("backs up only the explicitly selected local-only take and keeps its local ex
   await open();
   expect(mock.backup).not.toHaveBeenCalled();
   await act(async()=>[...host.querySelectorAll("button")].filter(b=>b.textContent==="Back up now")[1].click());
-  expect(mock.backup).toHaveBeenCalledExactlyOnceWith(take,"manual");
+  expect(mock.backup).toHaveBeenCalledExactlyOnceWith(take,"manual",expect.any(Function));
   expect(host.textContent).toContain("Backed up to S3");
   expect(host.textContent).toContain("Not backed up");
   expect(button("Export audio")).toBeDefined();
@@ -49,7 +49,7 @@ it("preserves the local take and won't upload it on reconnect after a failed man
   await open();
   await act(async()=>button("Back up now")!.click());
   expect(host.textContent).toContain("Network interrupted");
-  expect(button("Back up now")?.disabled).toBe(false);
+  expect(button("Retry backup")?.disabled).toBe(false);
   expect(button("Export audio")).toBeDefined();
   await act(async()=>window.dispatchEvent(new Event("online")));
   expect(mock.backup).toHaveBeenCalledTimes(1);
@@ -86,5 +86,5 @@ it("offers repair for a legacy backup and shows backed-up reports on another dev
   expect(host.textContent).toContain("Synced report");
   expect(host.textContent).toContain("Private report ready");
   await act(async()=>button("Sync report (no re-upload)")!.click());
-  expect(mock.backup).toHaveBeenCalledExactlyOnceWith(legacy,"manual");
+  expect(mock.backup).toHaveBeenCalledExactlyOnceWith(legacy,"manual",expect.any(Function));
 });

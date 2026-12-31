@@ -15,3 +15,28 @@ The existing release workflow is deliberately constrained to exact reviewed main
 - The SDK signing dependencies are already locked transitive packages, now declared directly at their exact locked versions. No unreviewed package upgrades.
 - Run full CI, CDK synth/diff and isolated integration tests, including authenticated/unauthenticated and cross-account requests; do not deploy until passing. Confirm live host is charts.collisionstorm.com and actual browser Origin accepted. Verify S3 signed Content-Length and content-type on Safari iPad/iPhone (browser sets length automatically). Confirm 412 retry, network loss, HEAD failure, expired grant, and no overwrite.
 - Test 2+ hours on the actual iPad, including chart changes, switching Perform mode, wake lock, microphone interruptions, external interface, storage quota, recording recovery and export. iOS screen lock and switching to another app may suspend web capture; don't promise those modes until tested. Keep the app in foreground and screen on for the first rehearsal; use an independent recorder as a backup.
+
+### Measured waveforms for listening copies
+
+The processed M4A's waveform is measured from that file, not from the source
+rehearsal's captured levels (the listening copy may concatenate several takes,
+remove gaps, or adjust levels). The browser produces at most 512 quantized
+aggregate points locally. Regular single-track AAC M4A files up to 128 MiB
+and 400,000 packets are inspected through a bounded MP4 sample table and
+decoded in slices of at most 20 seconds / 2 MiB compressed, with small AAC
+preroll and explicit media edit offset; the decoder resamples to 8 kHz. This
+avoids a 90-minute file's full PCM allocation. For short files a bounded Web
+Audio decode is sufficient. Fragmented/encrypted/multi-track or unsupported
+formats fail closed: show a warning and allow an audio-only share, never
+reuse an unrelated waveform.
+
+An already-shared M4A can be repaired from its private report: **Share
+rehearsal → Add waveform to existing link → Measure waveform → confirm →
+Update existing waveform**. The owner UI reads the exact cloud take and
+measures local audio. The API verifies owner, group, active grant, take ID,
+bytes, MIME, full aggregate timeline and duration against the receipt; a
+conditional transaction updates only the matching take's waveform while
+guarding the existing token digest and TTL. It never replaces the link,
+audio, title, timestamp cues or expiry. A stale, expired, replaced or revoked
+capability cannot be revived by this operation. A wall-clock receipt that
+cannot corroborate the measured duration is insufficient for this repair.

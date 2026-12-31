@@ -88,6 +88,38 @@ test("mark a chart section with one tap in Perform and retrieve it from the save
   page.once("dialog",async dialog=>{await dialog.dismiss();throw new Error("Start should not open a browser confirmation");});
   await start.click();
   await expect(marker).toBeVisible();
+  const dock=perform.getByRole("region",{name:"Rehearsal quick controls"});
+  const chart=perform.getByTestId("perform-chart-viewport");
+  const chartRect=(await chart.boundingBox())!;
+  const dockRect=(await dock.boundingBox())!;
+  expect(chartRect.y+chartRect.height).toBeLessThanOrEqual(dockRect.y+1);
+  expect(dockRect.height).toBeLessThan(65);
+  // The same ongoing take at phone width has its own two-row dock.
+  await page.setViewportSize({width:390,height:844});
+  const mobileChart=(await chart.boundingBox())!;
+  const mobileDock=(await dock.boundingBox())!;
+  expect(mobileChart.y+mobileChart.height).toBeLessThanOrEqual(mobileDock.y+1);
+  expect(mobileDock.x+mobileDock.width).toBeLessThanOrEqual(390);
+  const mobileClock=(await launcher.boundingBox())!;
+  expect(mobileDock.y+mobileDock.height).toBeLessThanOrEqual(mobileClock.y+1);
+  await expect(marker).toBeEnabled();
+  await page.setViewportSize(viewport);
+  await perform.getByRole("button",{name:"Display",exact:true}).click();
+  await perform.getByRole("button",{name:"Toggle columns"}).click();
+  await perform.getByRole("button",{name:"Display",exact:true}).click();
+  await expect(perform.locator('[data-rehearsal-perform-scroll="horizontal"]')).toBeVisible();
+  const paginatedRect=(await chart.boundingBox())!;
+  expect(paginatedRect.y+paginatedRect.height).toBeLessThanOrEqual((await dock.boundingBox())!.y+1);
+  await perform.getByRole("button",{name:"Display",exact:true}).click();
+  await perform.getByRole("button",{name:"Toggle columns"}).click();
+  await perform.getByRole("button",{name:"Display",exact:true}).click();
+  await expect(perform.locator('[data-rehearsal-perform-scroll="vertical"]')).toBeVisible();
+  // Mode switching must never stop or restart the current recording.
+  await perform.getByRole("button",{name:"Edit (exit perform mode)"}).click();
+  await expect(dock).toHaveCount(0);
+  await expect(launcher).toContainText("Rehearsal clock");
+  await page.getByRole("button",{name:"Perform",exact:true}).click();
+  await expect(marker).toBeEnabled();
   const stopControl = (await perform.getByRole("button", { name: "Stop & save" }).boundingBox())!;
   expect(stopControl.y + stopControl.height).toBeLessThanOrEqual(launcherBox.y);
   await expect(launcher).toHaveAttribute("aria-expanded", "false");
