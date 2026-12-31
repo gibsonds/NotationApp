@@ -143,6 +143,8 @@ const timelineEvent=z.object({
 const waveform=z.object({bucketMs:z.number().int().min(1000).max(86000),peaks:z.array(z.number().min(0).max(1).nullable()).max(3600)});
 const captureHealth=z.object({
   requestedChannels:z.number().int().min(1).max(32),
+  inputMode:z.enum(["mono","stereo","center-left","center-right"]).optional().catch(undefined),
+  inputTest:z.enum(["quiet","mono","dual-mono","stereo","left-only","right-only","unsupported"]).optional().catch(undefined),
   reportedChannels:z.number().int().min(1).max(32).optional(),
   lastReceivedMs:z.number().min(0).max(86_400_000).optional(),
   lastCommittedMs:z.number().min(0).max(86_400_000).optional(),
