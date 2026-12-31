@@ -45,7 +45,12 @@ test("live recorder distinguishes channel imbalance, pause and stalled capture; 
   const panel=page.getByRole("region",{name:"Rehearsal recorder"}),launcher=page.getByRole("button",{name:"Rehearsal recorder",exact:true});
   await panel.getByRole("checkbox",{name:/Everyone agrees/}).check();
   await panel.getByRole("button",{name:/Start rehearsal/}).click();
-  await expect(page.getByText(/Browser reports stereo \(2 channels\)/)).toBeVisible();
+  // Informational microphone diagnostics stay in the panel, not over
+  // the chart; actual capture and channel warnings remain visible.
+  await expect(page.getByText(/Browser reports stereo \(2 channels\)/)).toHaveCount(0);
+  await launcher.click();
+  await expect(panel.getByText(/Browser reports stereo \(2 channels\)/)).toBeVisible();
+  await panel.getByRole("button",{name:"Close",exact:true}).click();
   await page.clock.runFor(7000);
   await expect(page.getByRole("alert").filter({hasText:"Input channel 2"})).toBeVisible();
   await launcher.click();

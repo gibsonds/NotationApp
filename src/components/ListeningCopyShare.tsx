@@ -1,25 +1,28 @@
 "use client";
-import {useRef,useState} from "react";
+import {useEffect,useRef,useState} from "react";
 import {browserRequestHeaders,COOKIE_SESSIONS,getAccessToken,getSnapshot} from "@/lib/auth";
 import {backupListeningCopy} from "@/lib/rehearsal-cloud";
+import {measureListeningCopyWaveform} from "@/lib/listening-copy-waveform";
 import {inspectListeningCopy,makeListeningCopy,type ListeningCopy} from "@/lib/rehearsal-listening-copy";
 import type {RehearsalSession} from "@/lib/rehearsal-recording";
 import {parseSharedCues,sharedCueLabels,type SharedCue,type SharedWaveform} from "@/lib/shared-rehearsal-report";
 import {reviewTime} from "@/lib/rehearsal-review";
 
-type WaveChoice=SharedWaveform&{take:number};
 const API=process.env.NEXT_PUBLIC_API_BASE??"";
 const BASE=process.env.NEXT_PUBLIC_BASE_PATH??"";
 const button="min-h-11 rounded-md border px-3 text-sm font-medium text-blue-800 disabled:opacity-50";
 
-export default function ListeningCopyShare({source,waveform}:{source:RehearsalSession;waveform?:WaveChoice}){
+export default function ListeningCopyShare({source}:{source:RehearsalSession}){
   const [open,setOpen]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
   const [copy,setCopy]=useState<ListeningCopy>(),[title,setTitle]=useState("Rehearsal · "+new Date(source.startedAt).toLocaleDateString()+" · listening copy");
-  const [days,setDays]=useState(3),[cues,setCues]=useState(""),[includeWave,setIncludeWave]=useState(false);
+  const [days,setDays]=useState(3),[cues,setCues]=useState(""),[includeWave,setIncludeWave]=useState(true);
+  const [measuredWave,setMeasuredWave]=useState<SharedWaveform>(),[waveUnavailable,setWaveUnavailable]=useState(false);
   const [preview,setPreview]=useState<SharedCue[]>(),[confirmed,setConfirmed]=useState(false);
   const [link,setLink]=useState(""),[expiresAt,setExpiresAt]=useState<number>();
   const inFlight=useRef(false);
-  const compatibleWave=copy&&waveform?.take===0&&Math.abs(waveform.audioDurationMs-copy.durationMs)<=2500?waveform:undefined;
+  const [measuring,setMeasuring]=useState(false);
+  const waveAbort=useRef<AbortController|null>(null);
+  useEffect(()=>()=>waveAbort.current?.abort(),[]);
   const assertOwner=()=>{
     const auth=getSnapshot();
     if(auth.status!=="signed-in"||"account:"+auth.verifiedAccount?.sub!==source.owner)
@@ -33,12 +36,20 @@ export default function ListeningCopyShare({source,waveform}:{source:RehearsalSe
     finally{inFlight.current=false;setBusy(false);}
   };
   const chooseFile=(file:File|undefined)=>void perform(async()=>{
-    setCopy(undefined);setPreview(undefined);setConfirmed(false);setIncludeWave(false);
+    setCopy(undefined);setPreview(undefined);setConfirmed(false);setIncludeWave(true);setMeasuredWave(undefined);setWaveUnavailable(false);
     if(!file)return;
     assertOwner();
     const inspected=await inspectListeningCopy(file);
     assertOwner();
-    setCopy(makeListeningCopy(source,crypto.randomUUID(),inspected.audio,inspected.durationMs,file.name));
+    const selected=makeListeningCopy(source,crypto.randomUUID(),inspected.audio,inspected.durationMs,file.name);
+    const controller=new AbortController();waveAbort.current=controller;setMeasuring(true);
+    setNotice("Measuring waveform from the selected audio…");
+    try{
+      const wave=await measureListeningCopyWaveform(selected.audio,selected.durationMs,p=>setNotice("Measuring waveform locally… "+p+"%"),controller.signal);
+      assertOwner();setMeasuredWave(wave);
+    }catch{setWaveUnavailable(true);}
+    finally{waveAbort.current=null;setMeasuring(false);}
+    assertOwner();setCopy(selected);setNotice("");
   });
   const request=async(body:unknown)=>{
     assertOwner();
@@ -63,7 +74,7 @@ export default function ListeningCopyShare({source,waveform}:{source:RehearsalSe
     setNotice("Private backup verified. Creating the expiring report link…");
     const result=await request({share:"create",group:copy.session.id,title:title.trim(),days,
       takeIds:[copy.session.id],cues:preview,confirmed:true,
-      ...(includeWave&&compatibleWave?{waveforms:[{...compatibleWave,audioDurationMs:copy.durationMs,take:0}]}:{})});
+      ...(includeWave&&measuredWave?{waveforms:[{...measuredWave,take:0}]}:{})});
     if(result.active!==true||typeof result.token!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(result.token)||
       !Number.isSafeInteger(result.expiresAt)||result.expiresAt<=Date.now())
       throw new Error("No verified share link was returned. Retry with this same file.");
@@ -105,10 +116,11 @@ export default function ListeningCopyShare({source,waveform}:{source:RehearsalSe
               placeholder="1 | 8:35 | Pick: Chorus and ending" maxLength={8000} rows={5}/>
           </label>
           <p className="text-xs text-slate-600">Prefix labels with Chart:, Spoken:, or Pick:. Timestamps must fall within the selected file.</p>
-          {compatibleWave&&<label className="flex items-start gap-2 text-sm">
+          {measuredWave&&<label className="flex items-start gap-2 text-sm">
             <input type="checkbox" disabled={busy} checked={includeWave} onChange={e=>setIncludeWave(e.target.checked)}/>
-            Timing is unchanged; include the original recorded waveform.
+            Include the measured waveform from this listening copy.
           </label>}
+          {waveUnavailable&&<p className="text-sm text-amber-800">Could not safely measure a waveform from this file in this browser. You can still publish its audio and timestamps.</p>}
           <button className={button} disabled={busy||!copy||!title.trim()} onClick={()=>{
             setError("");setNotice("");
             try{
@@ -120,7 +132,7 @@ export default function ListeningCopyShare({source,waveform}:{source:RehearsalSe
         {preview&&copy&&<div className="space-y-2 rounded-md border p-3">
           <p className="font-medium">{title.trim()}</p>
           <p className="text-sm">One separate listening copy · {reviewTime(copy.durationMs)} · {days} {days===1?"day":"days"}</p>
-          {includeWave&&compatibleWave&&<p className="text-sm">Includes the original recorded waveform for Take 1.</p>}
+          {includeWave&&measuredWave&&<p className="text-sm">Includes a waveform measured from the actual listening copy.</p>}
           {preview.map((c,i)=><p key={i} className="text-sm">{sharedCueLabels[c.kind]} · {reviewTime(c.ms)} · {c.label}</p>)}
           <label className="flex items-start gap-2 text-sm"><input type="checkbox" disabled={busy} checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>
             I’m allowed to share this listening copy and the selected timestamps with anyone I give the link to.
@@ -137,6 +149,7 @@ export default function ListeningCopyShare({source,waveform}:{source:RehearsalSe
         <button className={button} onClick={()=>void navigator.clipboard.writeText(link).then(()=>setNotice("Link copied.")).catch(()=>setNotice("Select and copy the link above."))}>Copy listening-copy link</button>{" "}
         <button className={button} disabled={busy} onClick={revoke}>Revoke listening-copy link</button>
       </div>}
+      {measuring&&<button className={button} onClick={()=>waveAbort.current?.abort()}>Cancel waveform measurement</button>}
       {notice&&<p className="text-sm" role="status">{notice}</p>}
       {error&&<p className="text-sm text-amber-800" role="alert">{error}</p>}
     </>}

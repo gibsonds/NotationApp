@@ -172,3 +172,29 @@ Adding email requires a separately reviewed provider scope/verified-claim and
 minimal server-session `/me` change; identifying Google/Apple/code additionally
 requires a documented provider-verified method claim. Do not guess from an
 address, change subject-based identity mapping, or retain/expose raw tokens.
+
+## Rehearsal management and file saving
+
+Keep the full Rehearsals manager separate from the quick recording controls.
+The editor's Rehearsals action and the recorder's Manage rehearsals action
+(in either Edit or Perform) open the same full-size owner-scoped manager.
+An opened report overlays it; Back to recordings returns to the same list
+without recreating the manager. Starting or continuing a rehearsal is a
+separate explicit action that returns to the recorder.
+
+Manual Back up all snapshots eligible local take IDs, uses one upload at a
+time, shows each stage/error, continues on individual failures, and does not
+remove originals. Retry uses fresh local state, including receipt-only
+registration after a verified S3 backup. Stop after current take leaves
+remaining rows pending; changing the manager view does not interrupt a
+running queue. A new page never silently restarts a queue. If recording
+starts while one upload is in flight, remaining queue items are not started.
+
+Prepare audio, log, or ZIP creates an explicit file with name, size and format.
+A separate save step is required so iOS can invoke its native share sheet with
+a fresh gesture; expose Save as where supported and Download otherwise. The
+browser chooses the download location; a requested download is not proof of
+a finished save. The archive contains only local original audio blobs and
+activity logs for the verified account, with a 256 MiB total / 200 entry
+safety bound and per-rehearsal or individual export fallback. Never include
+a cloud-only take, active recording, account token, or private S3 access URL.

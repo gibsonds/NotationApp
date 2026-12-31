@@ -663,6 +663,13 @@ export default function PerformView({ score, onExit, onOpenMySongs, onOpenSets, 
     return ()=>cancelAnimationFrame(handle);
   },[overview,prefs.columns,showRehearsalDestination]);
 
+  // Keep the live recorder dock outside the chart viewport. The chart
+  // remains scrollable and the two-column renderer measures the actual
+  // reading area; no recording action is needed to expose covered music.
+  const chartBottom = rehearsalControls
+    ? "bottom-[calc(18.5rem+env(safe-area-inset-bottom))] sm:bottom-[calc(11.25rem+env(safe-area-inset-bottom))]"
+    : "bottom-0";
+
   return (
     <div
       className="fixed inset-0 z-50 bg-[#0f0f1f] text-gray-100"
@@ -676,7 +683,7 @@ export default function PerformView({ score, onExit, onOpenMySongs, onOpenSets, 
           absolute inset-0 spans the actual chord chart, not just the
           viewport — annotations stay anchored to content while scrolling. */}
       {overview ? (
-        <div className="absolute inset-0 overflow-auto pt-20 pb-8 px-4">
+        <div className={`absolute inset-x-0 top-0 ${chartBottom} overflow-auto pt-20 pb-8 px-4`}>
           <div className="max-w-2xl mx-auto">
             <h1 className="text-2xl font-semibold mb-2">{score.title}</h1>
             <p className="text-sm text-gray-300 mb-5">Tap a song to open its chart.</p>
@@ -684,7 +691,7 @@ export default function PerformView({ score, onExit, onOpenMySongs, onOpenSets, 
           </div>
         </div>
       ) : (
-        <div className={`absolute inset-x-0 bottom-0 ${inSetSong ? "top-28" : "top-28 sm:top-14"}`}>
+        <div data-testid="perform-chart-viewport" className={`absolute inset-x-0 ${chartBottom} ${inSetSong ? "top-28" : "top-28 sm:top-14"}`}>
         {prefs.columns === 1 ? (
         <div
           ref={scrollRef}

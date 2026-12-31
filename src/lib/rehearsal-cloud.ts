@@ -63,12 +63,14 @@ async function reportRequest(owner:string,id:string,body:unknown,signal:AbortSig
   if(!response.ok)throw new Error("Private rehearsal report sync is unavailable. Your recording is unchanged.");
   return response.json();
 }
-export async function backupRehearsal(session:RehearsalSession, mode: "auto" | "manual" = "auto"):Promise<void> {
+export async function backupRehearsal(session:RehearsalSession, mode: "auto" | "manual" = "auto", progress?:(stage:"audio"|"activity"|"receipt")=>void):Promise<void> {
   if(!REHEARSAL_CLOUD_ENABLED || (mode==="auto" && !session.autoBackup) || session.state==="recording" || session.reportSynced || !session.bytes) return;
   assertOwner(session.owner);
   if(session.cloud!=="saved"){
     const events=await readEventLog(session.owner,session.id);
+    progress?.("audio");
     await upload(session,"audio",await readAudio(session.owner,session.id));
+    progress?.("activity");
     await upload(session,"events",events);
     assertOwner(session.owner);
     await putSession({...session,cloud:"saved"});
@@ -76,6 +78,7 @@ export async function backupRehearsal(session:RehearsalSession, mode: "auto" | "
   // Read-only verification will never upload again for a previously backed-up take.
   // Older event logs omit newer local fields; their byte count can differ after local edits.
   // The backend verifies its immutable activity object by MIME and bounded size.
+  progress?.("receipt");
   const r=await reportRequest(session.owner,combinedReviewId.parse(session.id),{
     reportReceipt:true,bytes:session.bytes,mimeType:session.mimeType,
     startedAt:session.startedAt,endedAt:session.endedAt??session.startedAt,rehearsalId:session.rehearsalId,
@@ -143,6 +146,8 @@ const timelineEvent=z.object({
 const waveform=z.object({bucketMs:z.number().int().min(1000).max(86000),peaks:z.array(z.number().min(0).max(1).nullable()).max(3600)});
 const captureHealth=z.object({
   requestedChannels:z.number().int().min(1).max(32),
+  inputMode:z.enum(["mono","stereo","center-left","center-right"]).optional().catch(undefined),
+  inputTest:z.enum(["quiet","mono","dual-mono","stereo","left-only","right-only","unsupported"]).optional().catch(undefined),
   reportedChannels:z.number().int().min(1).max(32).optional(),
   lastReceivedMs:z.number().min(0).max(86_400_000).optional(),
   lastCommittedMs:z.number().min(0).max(86_400_000).optional(),
