@@ -50,6 +50,59 @@ export async function manageRehearsalShare(sub:string,body:Record<string,unknown
     const {Item}=await ddb.send(new GetCommand({TableName:TABLE,Key:key,ConsistentRead:true}));
     return Item&&Item.ttl*1000>Date.now()?{active:true,expiresAt:Item.ttl*1000}:{active:false};
   }
+  // Add only new waveform evidence to the existing active link. Unlike create,
+  // this cannot rotate the capability or alter its scope, cues, title or TTL.
+  if(mode==="waveform"){
+    if(Object.keys(body).some(k=>!["share","group","takeId","bytes","mimeType","waveform","confirmed"].includes(k))||
+       body.confirmed!==true)throw new RequestError(400,"Confirm the waveform to share.");
+    const id=getGroup(body.takeId);
+    const w=body.waveform;
+    if(!w||typeof w!=="object"||Array.isArray(w)||Object.keys(w).some(k=>!["bucketMs","peaks","audioDurationMs"].includes(k)))
+      throw new RequestError(400,"Invalid share waveform.");
+    const waveform=publicWaveform(w);
+    if(!waveform||waveform.peaks.length!==Math.ceil(waveform.audioDurationMs/waveform.bucketMs)||
+       waveform.peaks.some(p=>p<0))
+      throw new RequestError(400,"Share the measured waveform for the complete file.");
+    const {Item:owner}=await ddb.send(new GetCommand({TableName:TABLE,Key:key,ConsistentRead:true}));
+    let now=Math.floor(Date.now()/1000);
+    if(!owner||typeof owner.digest!=="string"||! /^[a-f0-9]{64}$/.test(owner.digest)||owner.ttl<=now)throw unavailable();
+    const tokenKey=grantKey(owner.digest);
+    const {Item}=await ddb.send(new GetCommand({TableName:TABLE,Key:tokenKey,ConsistentRead:true}));
+    const row=Item as Grant|undefined;
+    if(!row||row.sub!==sub||row.group!==group||row.ttl!==owner.ttl||row.ttl<=now)throw unavailable();
+    const i=row.takes.findIndex(t=>t.id===id);
+    const take=row.takes[i];
+    if(!take||take.bytes!==body.bytes||take.mimeType!==body.mimeType)
+      throw new RequestError(404,"The recording does not match the active link.");
+    const receipt=await readOwnedRehearsalReceipt(sub,id);
+    if(receipt.id!==id||(receipt.rehearsalId??receipt.id)!==group||receipt.bytes!==take.bytes||receipt.mimeType!==take.mimeType)
+      throw new RequestError(404,"The recording does not match its private receipt.");
+    // A processed copy's receipt uses the measured media duration. For other
+    // takes with an inaccurate wall-clock receipt, refuse rather than attach
+    // a waveform whose time scale we cannot corroborate.
+    const duration=receipt.endedAt-receipt.startedAt;
+    if(!Number.isSafeInteger(duration)||duration<1||Math.abs(duration-waveform.audioDurationMs)>1000||
+       (take.waveform&&Math.abs(take.waveform.audioDurationMs-waveform.audioDurationMs)>1000)||
+       row.cues.some(c=>c.take===i&&c.ms>=waveform.audioDurationMs))
+      throw new RequestError(409,"The measured audio duration does not match this report.");
+    now=Math.floor(Date.now()/1000);
+    if(row.ttl<=now)throw unavailable();
+    try{
+      const path="#takes["+i+"]";
+      await ddb.send(new TransactWriteCommand({TransactItems:[
+        {ConditionCheck:{TableName:TABLE,Key:key,ConditionExpression:"#digest = :digest AND #ttl = :ttl AND #ttl > :now",
+          ExpressionAttributeNames:{"#digest":"digest","#ttl":"ttl"},ExpressionAttributeValues:{":digest":owner.digest,":ttl":row.ttl,":now":now}}},
+        {Update:{TableName:TABLE,Key:tokenKey,UpdateExpression:"SET "+path+".#wave = :wave",
+          ConditionExpression:"#sub = :sub AND #group = :group AND #ttl = :ttl AND #ttl > :now AND "+path+".#id = :id AND "+path+".#bytes = :bytes AND "+path+".#mime = :mime",
+          ExpressionAttributeNames:{"#takes":"takes","#wave":"waveform","#sub":"sub","#group":"group","#ttl":"ttl","#id":"id","#bytes":"bytes","#mime":"mimeType"},
+          ExpressionAttributeValues:{":sub":sub,":group":group,":ttl":row.ttl,":now":now,":id":id,":bytes":take.bytes,":mime":take.mimeType,":wave":waveform}}},
+      ]}));
+    }catch(error){
+      if((error as {name?:string})?.name==="TransactionCanceledException")throw unavailable();
+      throw error;
+    }
+    return {active:true,expiresAt:row.ttl*1000,waveformUpdated:true};
+  }
   if(mode!=="create"||Object.keys(body).some(k=>!["share","group","title","days","takeIds","cues","waveforms","confirmed"].includes(k))||
     body.confirmed!==true||typeof body.days!=="number"||!ttlDays.has(body.days)||
     !Array.isArray(body.takeIds)||body.takeIds.length<1||body.takeIds.length>MAX_TAKES||
