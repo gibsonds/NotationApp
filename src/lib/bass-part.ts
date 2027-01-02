@@ -37,6 +37,17 @@ export function parseBassPack(raw: string): BassPack {
   return pack;
 }
 
+/** Decode into a fixed JPEG Blob, never feed imported URL/text into an HTML
+ * attribute. Revalidate persisted data before constructing the object URL. */
+export function bassReferenceJpeg(value: string): Blob {
+  const prefix = "data:image/jpeg;base64,";
+  if (!value.startsWith(prefix) || value.length > 2_000_000) throw new Error("Invalid source image.");
+  const raw = atob(value.slice(prefix.length));
+  const bytes = Uint8Array.from(raw, char => char.charCodeAt(0));
+  if (bytes.length < 4 || bytes[0]!==0xff || bytes[1]!==0xd8 || bytes[2]!==0xff || bytes[bytes.length-2]!==0xff || bytes[bytes.length-1]!==0xd9) throw new Error("Invalid JPEG source image.");
+  return new Blob([bytes], {type:"image/jpeg"});
+}
+
 export function suggestedLinks(pack: BassPack, songs: Pick<SongBankEntry,"id"|"title"|"score">[]): BassLibrary["links"] {
   const candidates = pack.references.map(ref => {
     const names = new Set([ref.title, ...ref.aliases].map(canonicalSongTitle));

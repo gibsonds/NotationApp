@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Score } from "@/lib/schema";
 import { getSongs } from "@/lib/song-bank";
 import { songbookScopeIsCurrent } from "@/lib/songbook-storage";
-import { MAX_BASS_PACK_BYTES, alignmentFingerprint, metadataReview, parseBassPack, readBassLibrary, sectionReview, suggestedLinks, writeBassLibrary, type BassLibrary, type BassPack } from "@/lib/bass-part";
+import { MAX_BASS_PACK_BYTES, alignmentFingerprint, bassReferenceJpeg, metadataReview, parseBassPack, readBassLibrary, sectionReview, suggestedLinks, writeBassLibrary, type BassLibrary, type BassPack } from "@/lib/bass-part";
 
 const button = "min-h-11 px-3 rounded-lg border border-gray-600 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-500";
 const primary = `${button} bg-blue-600 text-white hover:bg-blue-700 border-blue-600`;
@@ -22,6 +22,7 @@ export default function BassPartReview({ score, songId, scope, open, onOpenChang
   const [error, setError] = useState("");
   const [choice, setChoice] = useState("");
   const [onlyReview, setOnlyReview] = useState(false);
+  const [sourceImage,setSourceImage] = useState<{refId:string;url:string}|null>(null);
   const file = useRef<HTMLInputElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const liveScope = useRef(scope); liveScope.current = scope;
@@ -42,6 +43,12 @@ export default function BassPartReview({ score, songId, scope, open, onOpenChang
   const currentIdentityValid = !open || getSongs().some(s=>s.id===songId && s.score?.id===score.id);
   const linked = currentIdentityValid ? library?.links.find(l=>l.songId===songId) : undefined;
   const ref = library?.pack.references.find(r=>r.id===linked?.refId);
+  useEffect(()=>{
+    setSourceImage(null);
+    if (!open || !ref) return;
+    try { const url=URL.createObjectURL(bassReferenceJpeg(ref.pageJpeg)); setSourceImage({refId:ref.id,url}); return ()=>URL.revokeObjectURL(url); }
+    catch {setError("The original chart image is invalid; the structured review remains available.");}
+  },[open,ref]);
   const fields = ref ? metadataReview(score,ref) : [];
   const alignmentValid = !!linked?.alignment && linked.alignment === alignmentFingerprint(score);
   const sections = ref ? sectionReview(score,ref,alignmentValid) : null;
@@ -88,7 +95,7 @@ export default function BassPartReview({ score, songId, scope, open, onOpenChang
             <div className="rounded-xl border p-3"><h3 className="font-semibold">Chart details</h3>{ref.sourceNote&&<p className="text-sm text-gray-600 mt-1">{ref.sourceNote}</p>}<div className="grid gap-2 mt-2">{fields.map(f=><div key={f.field} className={`rounded-lg p-3 ${f.level==="match"?"bg-gray-50":f.level==="counting"?"bg-blue-50 border border-blue-200":"bg-amber-50 border border-amber-200"}`}><div className="font-semibold text-sm">{f.field} · {f.level==="match"?"Close / same":f.level==="counting"?"Likely counting difference":"Review"}</div><div className="grid grid-cols-2 gap-2 text-sm"><div><span className="text-gray-500">Main:</span> {f.main}</div><div><span className="text-gray-500">Bass:</span> {f.part}</div></div><p className="text-xs text-gray-600 mt-1">{f.explanation}</p></div>)}</div></div>
             <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr] gap-4 items-start"><div className="min-w-0"><h3 className="font-semibold">Original bass chart</h3><p className="text-xs text-gray-500 break-words mb-2">{ref.sourceName} · page 1</p>{/* Exact raster reference, with no inferred marks or external fetches. */}
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={ref.pageJpeg} alt={`Original bass chart for ${ref.title}`} className="w-full h-auto border rounded"/></div><div className="min-w-0 space-y-2"><div className="flex flex-wrap gap-2 items-center justify-between"><h3 className="font-semibold">Section review</h3><label className="text-sm flex gap-2 items-center min-h-11"><input type="checkbox" checked={onlyReview} onChange={e=>setOnlyReview(e.target.checked)}/> Review only</label></div>{(!ref.formComplete||sections.formDifferent)&&<p className="text-sm bg-amber-50 border border-amber-300 p-3 rounded-lg">{!ref.formComplete?"Reference is an incomplete road map; do not infer the full order.":"Section order or labels differ. Check the arrangement and repeats."}</p>}{sections.unmatchedMain.length>0&&<p className="text-sm text-gray-600 break-words">Main sections not mapped: {sections.unmatchedMain.join(" · ")}</p>}{sections.rows.filter(r=>!onlyReview||r.status!=="mapped").map(r=><article key={r.refIndex} className={`border rounded-lg p-3 ${r.status==="mapped"?"bg-gray-50":"border-amber-300 bg-amber-50"}`}><div className="text-sm font-semibold">{r.label} {r.masterLabel?`↔ ${r.masterLabel}`:"· alignment needed"}</div><p className="text-xs text-gray-600">{r.explanation}</p>{r.cue&&<p className={`text-sm mt-1 ${r.cueType==="bass"?"text-blue-700":"text-amber-900"}`}>{r.cueType==="bass"?"Bass cue":"Review cue"}: {r.cue}</p>}{r.missingLabels.length>0&&<p className="text-sm font-medium text-amber-900 mt-1">Check symbols: {r.missingLabels.join(", ")}</p>}{r.masterChords.length>0&&<p className="text-xs text-gray-600 break-words mt-1">Main symbols: {[...new Set(r.masterChords)].join(" · ")}</p>}{r.masterId&&<button className={`${secondary} mt-2`} onClick={()=>{setOpen(false);onJump(r.masterId!,r.cue??(r.missingLabels.length?`Check: ${r.missingLabels.join(", ")}`:r.explanation));}}>Highlight main section</button>}</article>)}</div></div>
+              {sourceImage?.refId===ref.id && <img src={sourceImage.url} alt={`Original bass chart for ${ref.title}`} className="w-full h-auto border rounded"/>}</div><div className="min-w-0 space-y-2"><div className="flex flex-wrap gap-2 items-center justify-between"><h3 className="font-semibold">Section review</h3><label className="text-sm flex gap-2 items-center min-h-11"><input type="checkbox" checked={onlyReview} onChange={e=>setOnlyReview(e.target.checked)}/> Review only</label></div>{(!ref.formComplete||sections.formDifferent)&&<p className="text-sm bg-amber-50 border border-amber-300 p-3 rounded-lg">{!ref.formComplete?"Reference is an incomplete road map; do not infer the full order.":"Section order or labels differ. Check the arrangement and repeats."}</p>}{sections.unmatchedMain.length>0&&<p className="text-sm text-gray-600 break-words">Main sections not mapped: {sections.unmatchedMain.join(" · ")}</p>}{sections.rows.filter(r=>!onlyReview||r.status!=="mapped").map(r=><article key={r.refIndex} className={`border rounded-lg p-3 ${r.status==="mapped"?"bg-gray-50":"border-amber-300 bg-amber-50"}`}><div className="text-sm font-semibold">{r.label} {r.masterLabel?`↔ ${r.masterLabel}`:"· alignment needed"}</div><p className="text-xs text-gray-600">{r.explanation}</p>{r.cue&&<p className={`text-sm mt-1 ${r.cueType==="bass"?"text-blue-700":"text-amber-900"}`}>{r.cueType==="bass"?"Bass cue":"Review cue"}: {r.cue}</p>}{r.missingLabels.length>0&&<p className="text-sm font-medium text-amber-900 mt-1">Check symbols: {r.missingLabels.join(", ")}</p>}{r.masterChords.length>0&&<p className="text-xs text-gray-600 break-words mt-1">Main symbols: {[...new Set(r.masterChords)].join(" · ")}</p>}{r.masterId&&<button className={`${secondary} mt-2`} onClick={()=>{setOpen(false);onJump(r.masterId!,r.cue??(r.missingLabels.length?`Check: ${r.missingLabels.join(", ")}`:r.explanation));}}>Highlight main section</button>}</article>)}</div></div>
             <p className="text-xs text-gray-500">These are review hints, not verified errors. Chart symbols may indicate bass riffs or voicings rather than shared harmony. No automatic changes are made.</p>
           </>}
         </div>
