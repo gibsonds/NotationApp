@@ -40,8 +40,8 @@ export function parseBassPack(raw: string): BassPack {
 export function suggestedLinks(pack: BassPack, songs: Pick<SongBankEntry,"id"|"title"|"score">[]): BassLibrary["links"] {
   const candidates = pack.references.map(ref => {
     const names = new Set([ref.title, ...ref.aliases].map(canonicalSongTitle));
-    const matches = songs.filter(s => names.has(canonicalSongTitle(s.title)) ||
-      (aliasCanonicalTitle(s.title) !== null && names.has(canonicalSongTitle(aliasCanonicalTitle(s.title)!))));
+    const matches = songs.filter(s => !!s.score?.sections?.length && (names.has(canonicalSongTitle(s.title)) ||
+      (aliasCanonicalTitle(s.title) !== null && names.has(canonicalSongTitle(aliasCanonicalTitle(s.title)!)))));
     return {refId: ref.id, matches: [...new Set(matches.map(s => s.id))]};
   });
   return candidates.flatMap(r => {
@@ -117,9 +117,10 @@ export function sectionKind(label: string): string {
   return s;
 }
 export function orderedMainSections(score: Score): ChordChartSection[] {
-  const map = new Map(score.sections.map(s => [s.id, s]));
-  if (score.form.length && score.form.every(id => map.has(id))) return score.form.map(id => map.get(id)!);
-  return score.sections;
+  const sections=score.sections??[];const form=score.form??[];
+  const map = new Map(sections.map(s => [s.id, s]));
+  if (form.length && form.every(id => map.has(id))) return form.map(id => map.get(id)!);
+  return sections;
 }
 function normalizeChord(token: string): string | null {
   const s = token.replace(/♯/g,"#").replace(/♭/g,"b").replace(/(?:Δ|△)/g,"maj").replace(/^([A-G][#b]?)-/,"$1m").replace(/^([A-G][#b]?)min/,"$1m").replace(/^([A-G][#b]?)M(?=\d)/,"$1maj");
