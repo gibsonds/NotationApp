@@ -63,6 +63,9 @@ import { transposeChordLine } from "@/lib/chord-transpose";
 
 interface ChordChartViewProps {
   score: Score;
+  bassReviewHighlight?: {sectionId:string; message:string}|null;
+  onClearBassHighlight?: ()=>void;
+  onOpenBassReview?: ()=>void;
   /** When true, hides editor chrome (style/print controls, "+ Add Section",
    *  context menus) and disables click-to-edit. PerformView uses this to
    *  render a read-only, full-bleed view of the chart. */
@@ -171,8 +174,12 @@ function SectionBlock({
   riffsByLine,
   onOpenRiff,
   performMode,
+  bassReviewMessage, onClearBassHighlight, onOpenBassReview,
 }: {
   section: ChordChartSection;
+  bassReviewMessage?: string;
+  onClearBassHighlight?: ()=>void;
+  onOpenBassReview?: ()=>void;
   onLineClick: (sectionId: string, lineIdx: number, col: number) => void;
   onLineDoubleClick: (sectionId: string, lineIdx: number, field?: "lyrics" | "chords") => void;
   onLineContextMenu: (sectionId: string, lineIdx: number, col: number, clientX: number, clientY: number) => void;
@@ -205,6 +212,7 @@ function SectionBlock({
   const isSide = labelPosition === "left" || labelPosition === "right";
   const sectionClass = [
     "mb-8",
+    bassReviewMessage ? "ring-2 ring-amber-400/80 rounded-lg print:ring-0" : "",
     isSide ? "flex gap-2 items-center" : "",
     showDivider ? "pb-3 border-b border-gray-800/60" : "",
   ].filter(Boolean).join(" ");
@@ -241,11 +249,12 @@ function SectionBlock({
         font={headerFont}
       />
       {headerBadges}
+      {bassReviewMessage && !performMode && <span className="inline-flex items-center gap-1 print-hide ml-2"><button type="button" className="px-2 min-h-11 rounded bg-amber-900/80 text-amber-100 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-amber-300" title={bassReviewMessage} aria-label={`Bass review: ${bassReviewMessage}`} onClick={onOpenBassReview}>Bass review</button><button type="button" aria-label="Clear bass highlight" className="min-h-11 px-2 text-amber-200 text-sm" onClick={onClearBassHighlight}>×</button></span>}
     </span>
   );
 
   return (
-    <section className={sectionClass} data-rehearsal-section={performMode ? section.id : undefined}
+    <section className={sectionClass} data-bass-review-section={section.id} data-rehearsal-section={performMode ? section.id : undefined}
       data-rehearsal-section-label={performMode ? section.label : undefined}>
       {labelPosition === "above" && header}
       {labelPosition === "left" && header}
@@ -1182,7 +1191,7 @@ interface HeaderContextMenuState {
   y: number;
 }
 
-export default function ChordChartView({ score, performMode = false, performColumns = 1, activeBar = null }: ChordChartViewProps) {
+export default function ChordChartView({ score, performMode = false, performColumns = 1, activeBar = null, bassReviewHighlight, onClearBassHighlight, onOpenBassReview }: ChordChartViewProps) {
   const applyPatches = useScoreStore((s) => s.applyPatches);
   const setUIState = useScoreStore((s) => s.setUIState);
   const [editing, setEditing] = useState<EditState | null>(null);
@@ -2206,6 +2215,9 @@ export default function ChordChartView({ score, performMode = false, performColu
             <SectionBlock
               key={section.id}
               section={section}
+              bassReviewMessage={!performMode && bassReviewHighlight?.sectionId===section.id ? bassReviewHighlight.message : undefined}
+              onClearBassHighlight={onClearBassHighlight}
+              onOpenBassReview={onOpenBassReview}
               riffsByLine={riffsBySection.get(section.id) ?? EMPTY_RIFF_LINES}
               onOpenRiff={handleOpenRiff}
               performMode={performMode}
