@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ScoreSchema } from "@/lib/schema";
-import { alignmentFingerprint, metadataReview, parseBassPack, sectionReview, suggestedLinks } from "@/lib/bass-part";
+import { alignmentFingerprint, bassReferenceJpeg, metadataReview, parseBassPack, sectionReview, suggestedLinks } from "@/lib/bass-part";
 const score = ScoreSchema.parse({id:"source",title:"Synthetic", tempo:120, timeSignature:"4/4", keySignature:"C", sections:[
   { id:"a",label:"Verse 1",lines:[{chords:"C G",lyrics:""}] },
   { id:"b",label:"Chorus",lines:[{chords:"| Am | F",lyrics:""}] },
@@ -12,6 +12,11 @@ describe("bass reference compare",()=>{
   it("proposes only unique saved song IDs; does not resolve duplicates",()=>{
     expect(suggestedLinks(pack,[{id:"one",title:"Other title",score}])).toEqual([{songId:"one",refId:"ref",alignment:alignmentFingerprint(score)}]);
     expect(suggestedLinks(pack,[{id:"one",title:"Synthetic",score},{id:"two",title:"Synthetic (recovered)",score}])).toEqual([]);
+  });
+  it("validates persisted source image bytes as JPEG, never as HTML/URLs",()=>{
+    expect(bassReferenceJpeg("data:image/jpeg;base64,/9j/2Q==").type).toBe("image/jpeg");
+    expect(()=>bassReferenceJpeg("javascript:alert(1)")).toThrow();
+    expect(()=>bassReferenceJpeg("data:image/jpeg;base64,/9j/AA==")).toThrow();
   });
   it("rejects duplicate IDs and unsafe reference content",()=>{
     expect(()=>parseBassPack(JSON.stringify({...pack,references:[ref,ref]}))).toThrow();
