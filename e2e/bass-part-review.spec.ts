@@ -26,6 +26,10 @@ test("link a private reference pack, review live discrepancy and retain it after
   await expect.poll(()=>page.getByAltText(`Original bass chart for ${score.title}`).evaluate((el:HTMLImageElement)=>el.naturalWidth)).toBe(12);
   await expect(page.getByText("Check symbols: Ab",{exact:true})).toBeVisible();
   await expect(page.getByText("Bass cue: Bass enters here only",{exact:true})).toBeVisible();
+  await page.getByRole("button",{name:"Full bass sheet"}).click();
+  await expect(page.getByText("Bass cue: Bass enters here only",{exact:true})).toBeHidden();
+  await page.getByRole("button",{name:"Back to comparison"}).click();
+  await expect(page.getByText("Bass cue: Bass enters here only",{exact:true})).toBeVisible();
   expect(await page.evaluate(()=>localStorage.getItem("notation-app-songs"))).toBe(bankBefore);
   await page.getByText("Bass cue: Bass enters here only",{exact:true}).locator("..").getByRole("button",{name:"Highlight main section"}).click();
   await expect(page.locator('[data-bass-review-section="c2"]').getByRole("button",{name:"Bass review: Bass enters here only"})).toBeVisible();
