@@ -17,6 +17,8 @@ import NoteContextMenu from "@/components/NoteContextMenu";
 import CommandPalette, { PaletteCommand } from "@/components/CommandPalette";
 import InlineAIPrompt from "@/components/InlineAIPrompt";
 import ChordChartView from "@/components/ChordChartView";
+import BassPartReview from "@/components/BassPartReview";
+import { alignmentFingerprint } from "@/lib/bass-part";
 import AutosaveRecoveryDialog from "@/components/AutosaveRecoveryDialog";
 import PasteLyricsModal from "@/components/PasteLyricsModal";
 import RiffPeekHost from "@/components/RiffPeekHost";
@@ -105,6 +107,8 @@ export default function Home() {
   }, []);
   const [rehearsalControls,setRehearsalControls]=useState<RehearsalPerformControls|null>(null);
   const [zoom, setZoom] = useState(1.0);
+  const [bassReviewOpen, setBassReviewOpen] = useState(false);
+  const [bassHighlight, setBassHighlight] = useState<{songId:string; sectionId:string; message:string; alignment:string; content:string; scope:string} | null>(null);
   const [playing, setPlaying] = useState(false);
   const [playbackPrefs, setPlaybackPrefs] = useState<PlaybackPrefs>(() => loadPlaybackPrefs());
   useEffect(() => savePlaybackPrefs(playbackPrefs), [playbackPrefs]);
@@ -1174,6 +1178,7 @@ export default function Home() {
             ?()=>window.dispatchEvent(new Event(OpenStandaloneRehearsalEvent)):undefined}
           onManageRehearsals={!AUTH_ENABLED||inviteAuth.status==="signed-in"&&!!inviteAuth.verifiedAccount&&!!inviteAuth.activeSongbookId
             ?()=>window.dispatchEvent(new Event(OpenRehearsalManagerEvent)):undefined}
+          onBassReview={currentSongId && score?.sections.length && (!AUTH_ENABLED || (inviteAuth.status === "signed-in" && inviteAuth.verifiedAccount && inviteAuth.activeSongbookId)) ? () => setBassReviewOpen(true) : undefined}
           onEditTrace={() => setEditTraceOpen(true)}
           onSendFeedback={() => setFeedbackOpen(true)}
           onApiKeys={() => setApiKeysOpen(true)}
@@ -1244,7 +1249,7 @@ export default function Home() {
               // scrolling ChordChartView makes bubbles stay over the screen
               // while lyrics move underneath them.
               <div className="score-container min-h-full relative bg-[#0f0f1f]" data-edit-chart-content>
-                <ChordChartView score={score} />
+                <ChordChartView score={score} bassReviewHighlight={bassHighlight?.songId===currentSongId && bassHighlight.alignment===alignmentFingerprint(score) && bassHighlight.content===JSON.stringify(score.sections.find(s=>s.id===bassHighlight.sectionId)) && bassHighlight.scope===(AUTH_ENABLED ? JSON.stringify([inviteAuth.verifiedAccount?.sub,inviteAuth.activeSongbookId]) : "local") ? bassHighlight : null} onClearBassHighlight={()=>setBassHighlight(null)} onOpenBassReview={()=>setBassReviewOpen(true)} />
                 <AnnotationLayer />
               </div>
             ) : (
@@ -1765,6 +1770,12 @@ export default function Home() {
         />
       )}
 
+      {score?.sections.length && currentSongId && (!AUTH_ENABLED || (inviteAuth.status === "signed-in" && inviteAuth.verifiedAccount && inviteAuth.activeSongbookId)) ? (
+        <BassPartReview key={AUTH_ENABLED ? JSON.stringify([inviteAuth.verifiedAccount!.sub, inviteAuth.activeSongbookId]) : "local"} score={score} songId={currentSongId} scope={AUTH_ENABLED ? JSON.stringify([inviteAuth.verifiedAccount!.sub, inviteAuth.activeSongbookId]) : "local"} open={bassReviewOpen} onOpenChange={setBassReviewOpen} onJump={(sectionId,message)=>{
+          setBassHighlight({songId:currentSongId,sectionId,message,alignment:alignmentFingerprint(score),content:JSON.stringify(score.sections.find(s=>s.id===sectionId)),scope:AUTH_ENABLED ? JSON.stringify([inviteAuth.verifiedAccount!.sub,inviteAuth.activeSongbookId]) : "local"});
+          requestAnimationFrame(()=>{Array.from(document.querySelectorAll<HTMLElement>("[data-bass-review-section]")).find(el=>el.dataset.bassReviewSection===sectionId)?.scrollIntoView({behavior:"smooth",block:"center"});});
+        }} />
+      ) : null}
       {/* Perform view — full-screen overlay, chord-chart only */}
       {uiState.performMode && score?.sections && score.sections.length > 0 && (
         <PerformView

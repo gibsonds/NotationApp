@@ -38,6 +38,7 @@ interface MenuBarProps {
   onSendFeedback?: () => void;
   onApiKeys?: () => void;
   onEditTrace?: () => void;
+  onBassReview?: () => void;
 }
 
 type MenuItem = {
@@ -132,7 +133,7 @@ function MenuDropdown({ label, items, isOpen, onToggle, onClose, onItemClick }: 
 export default function MenuBar({
   zoom, onZoomChange, onPrint, onOpenAutosave, onForcePushCloud,
   onExportAllSongs, onImportSongbook, onResetAndPullFromCloud,
-  onPasteLyrics, onMySongs, onSets, onRehearsal, onManageRehearsals, onApiKeys, onEditTrace,
+  onPasteLyrics, onMySongs, onSets, onRehearsal, onManageRehearsals, onApiKeys, onEditTrace, onBassReview,
   onToggleSidebar, sidebarOpen, onSendFeedback,
 }: MenuBarProps) {
   const {
@@ -488,6 +489,7 @@ export default function MenuBar({
   ];
 
   const toolsMenu: MenuItem[] = [
+    ...(onBassReview ? [{ label: "Bass part review…", action: onBassReview }] : []),
     ...(onEditTrace ? [{ label: "Editing diagnostics…", action: onEditTrace }] : []),
     { label: "User Guide", action: () => { if (typeof window !== "undefined") window.open(DOCS_HREF, "_blank"); } },
   ];

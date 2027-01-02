@@ -198,3 +198,20 @@ a finished save. The archive contains only local original audio blobs and
 activity logs for the verified account, with a 256 MiB total / 200 entry
 safety bound and per-rehearsal or individual export fallback. Never include
 a cloud-only take, active recording, account token, or private S3 access URL.
+
+## Linked musician references
+
+Tools → Bass part review is a read-only comparison surface for a saved chord
+chart. Import a validated user-provided reference pack, preview uniquely
+matched song IDs, and explicitly link unresolved references to the correct
+saved song. The source image and structured cues remain in a local, verified
+account/book-scoped store; never add private source images to the repository,
+upload them, or write them to the master. Clear device removes the local
+reference database. The comparison is not a spatial floating annotation: it
+shows cues beside proposed section matches, retains the original page, and
+does not change the chart canvas or scrolling. If order, IDs, repeated passes
+or endings change, withhold proposed section matches until explicit recheck.
+No automatic replacement of the chart or tempo; near integer/compound pulse
+ratios are counting candidates, not confirmed timing agreement. Different key
+labels may reflect relative modes or capo. Mark actual symbol differences only
+as review hints (bass-note/voicing ambiguity); do not infer missing bars or form.
